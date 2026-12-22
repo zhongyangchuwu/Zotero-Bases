@@ -1,15 +1,15 @@
 {
   "manifest_version": 2,
   "name": "Zotero Bases",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Typed properties and saved literature views inside Zotero.",
   "homepage_url": "https://github.com/zhongyangchuwu/Zotero-Bases",
   "applications": {
     "zotero": {
       "id": "zotero-bases@zhongyangchuwu.github.io",
       "update_url": "https://github.com/zhongyangchuwu/Zotero-Bases/releases/latest/download/updates.json",
-      "strict_min_version": "10.0",
-      "strict_max_version": "10.0.*"
+      "strict_min_version": "11.0",
+      "strict_max_version": "11.*"
     }
   }
 }

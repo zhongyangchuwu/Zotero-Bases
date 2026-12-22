@@ -22,7 +22,7 @@
 
 ## 技术与构建约束
 
-- **仅支持最新稳定版 Zotero**（当前以 Zotero 10 稳定版为验证基准），基于 Firefox/Gecko Bootstrap API。
+- **仅支持最新稳定版 Zotero**（当前以 Zotero 11 稳定版为验证基准），基于 Firefox/Gecko Bootstrap API。
 - **严格 TypeScript + 确定性 XPI 打包**：使用 esbuild 将所有运行时源码与经审计锁定的本地依赖静态打入 `zotero-bases.xpi`，严禁运行时拉取 npm 包、CDN 脚本或远程代码；保留项目与第三方许可证声明。
 - **跨 compartment 安全**：跨 Chrome / Content 边界传递对象或数组必须使用 `Components.utils.cloneInto(value, targetWindow)`。
 - **代码格式与验证**：2 空格缩进，单引号，Prettier 统一格式化。仓库提供 `npm run verify`（格式、严格 TypeScript、Vitest 单元测试、esbuild 打包与 XPI 成员校验）以及对应 GitHub Actions CI。

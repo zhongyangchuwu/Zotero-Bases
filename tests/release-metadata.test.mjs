@@ -6,8 +6,8 @@ const releases = 'https://github.com/zhongyangchuwu/Zotero-Bases/releases';
 const zotero = {
   id,
   update_url: `${releases}/latest/download/updates.json`,
-  strict_min_version: '10.0',
-  strict_max_version: '10.0.*',
+  strict_min_version: '11.0',
+  strict_max_version: '11.*',
 };
 const manifest = { version: '0.2.0', applications: { zotero } };
 const bytes = Buffer.from('abc');
@@ -24,7 +24,7 @@ describe('Zotero update feed', () => {
               update_hash:
                 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
               applications: {
-                zotero: { strict_min_version: '10.0', strict_max_version: '10.0.*' },
+                zotero: { strict_min_version: '11.0', strict_max_version: '11.*' },
               },
             },
           ],
