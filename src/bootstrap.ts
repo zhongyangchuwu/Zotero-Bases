@@ -41,19 +41,25 @@ const NATIVE_COLORS = [
 ] as const;
 
 type RootData = { readonly id: string; readonly rootURI: string };
-interface TabState {
-  readonly type: string;
-}
 interface Tabs {
+  readonly numTabs: number;
+  readonly selectedID: string;
+  readonly selectedIsLibrary: boolean;
+  addLibraryTab(options: { select: boolean }): string;
   add(options: { type: string; title: string; data: object; onClose: () => void }): {
     id: string;
     container: Element;
   };
   select(id: string): void;
-  close(id: string): void;
-  getState(): readonly TabState[];
+  close(id: string, options: { skipHistory: boolean }): void;
 }
-type Main = Window & LibraryOwner & { Zotero_Tabs: Tabs };
+type Main = Window & {
+  ZoteroPane: LibraryOwner['ZoteroPane'] & {
+    readonly loadedPromise: Promise<void>;
+    waitForLibraryView(tabID: string): Promise<unknown>;
+  };
+  Zotero_Tabs: Tabs;
+};
 interface MenuContext {
   readonly menuElem: Element;
 }
@@ -76,16 +82,16 @@ interface Session {
   host: WorkspaceHost;
   tab?: NativeTab;
   popup?: Popup;
-  detach: () => void;
 }
 
 declare const Zotero: ZoteroData &
   NativeSyncZotero &
   BasesAPIHost & {
-    readonly Prefs: Prefs;
+    readonly Prefs: Prefs & { get(name: 'fontSize'): number };
     readonly initializationPromise: Promise<unknown>;
     readonly locale: string;
     getMainWindow(): Window | null;
+    readonly UIProperties: { registerRoot(root: Element): void };
     launchURL(url: string): void;
     readonly PreferencePanes: {
       register(options: {
@@ -226,34 +232,16 @@ function guarded(action: () => void): void {
   }
 }
 
-function sessionFor(window: Window): Session | undefined {
-  const existing = sessions.get(window);
-  if (existing) return existing;
-  const owner = window as Main;
-  const tabs = owner.Zotero_Tabs;
-  if (typeof tabs?.add !== 'function' || typeof tabs.getState !== 'function') return;
-  const getState = tabs.getState;
-  const host = createWorkspaceHost(Zotero, Zotero.Prefs, owner, Zotero.locale);
-  // Zotero 10 expects a built-in restore hook for every serialized type. The
-  // saved view is portable within this profile; the tab itself is transient.
-  const withoutBases = function (this: Tabs): readonly TabState[] {
-    return getState.call(this).filter(({ type }) => type !== TAB_TYPE);
-  };
-  tabs.getState = withoutBases;
-  const session: Session = {
-    owner,
-    tabs,
-    host,
-    detach: () => {
-      if (tabs.getState === withoutBases) tabs.getState = getState;
-      owner.removeEventListener('unload', unload);
-    },
-  };
-  const unload = (event: Event) => {
-    if (event.target === owner.document) closeSession(owner, false);
-  };
-  owner.addEventListener('unload', unload);
-  sessions.set(owner, session);
+function sessionFor(owner: Main): Session {
+  let session = sessions.get(owner);
+  if (!session) {
+    session = {
+      owner,
+      tabs: owner.Zotero_Tabs,
+      host: createWorkspaceHost(Zotero, Zotero.Prefs, owner, Zotero.locale),
+    };
+    sessions.set(owner, session);
+  }
   return session;
 }
 
@@ -264,17 +252,17 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
   root.style.cssText =
     'flex:1;min-width:0;min-height:0;overflow:auto;width:100%;contain:inline-size style;isolation:isolate;';
   parent.append(root);
-  const media = session.owner.matchMedia('(prefers-color-scheme: dark)');
-  const nativePane = session.owner.document.getElementById('zotero-pane');
+  const { owner } = session;
+  const media = owner.matchMedia('(prefers-color-scheme: dark)');
   const updateTypography = () => {
-    if (!nativePane) return;
-    // Resolve rem in Zotero's main window, not in window.xhtml.
-    const { fontFamily, fontSize } = session.owner.getComputedStyle(nativePane);
+    const { fontFamily, fontSize } = owner.getComputedStyle(owner.document.documentElement);
+    // Resolve the font scale against the main window's rem, even in the pop-out.
+    const size = parseFloat(fontSize) * Zotero.Prefs.get('fontSize');
+    root.style.setProperty('--zb-native-font-size', `${size}px`);
     root.style.setProperty('--zb-native-font-family', fontFamily);
-    root.style.setProperty('--zb-native-font-size', fontSize);
   };
   const update = () => {
-    const native = session.owner.getComputedStyle(session.owner.document.documentElement);
+    const native = owner.getComputedStyle(owner.document.documentElement);
     for (const [name, token] of NATIVE_COLORS) {
       const value = native.getPropertyValue(token).trim();
       if (value) root.style.setProperty(`--zb-native-${name}`, value);
@@ -282,7 +270,8 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
   };
   try {
     update();
-    updateTypography();
+    root.addEventListener('UIPropertiesChanged', updateTypography);
+    Zotero.UIProperties.registerRoot(root);
     const unmount = mountWorkspace(root, session.host, {
       language: language(),
       popOut,
@@ -301,7 +290,6 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       },
     });
     media.addEventListener('change', update);
-    nativePane?.addEventListener('UIPropertiesChanged', updateTypography);
     return {
       focus: () => {
         const surface = root.querySelector<HTMLElement>(':scope > .zb-workspace');
@@ -310,7 +298,7 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       },
       dispose: () => {
         media.removeEventListener('change', update);
-        nativePane?.removeEventListener('UIPropertiesChanged', updateTypography);
+        root.removeEventListener('UIPropertiesChanged', updateTypography);
         unmount();
         root.remove();
       },
@@ -365,7 +353,7 @@ async function openPopup(session: Session): Promise<void> {
       const { focus, dispose: unmount } = mountSurface(session, document.body);
       dispose = unmount;
       const tab = session.tab;
-      if (tab) session.tabs.close(tab.id);
+      if (tab) closeTab(session.tabs, tab.id);
       window.focus();
       focus();
       resolveReady();
@@ -394,16 +382,14 @@ async function openPopup(session: Session): Promise<void> {
   return ready;
 }
 
-function openTab(owner: Window): void {
-  if (!menu || owner.closed) throw new Error('Cannot open Zotero Bases in this window');
-  const session = sessionFor(owner);
-  if (!session) throw new Error('Cannot open Zotero Bases in this window');
-  startLibrarySync();
-  if (session.tab) {
-    session.tabs.select(session.tab.id);
-    session.tab.focus();
-    return;
-  }
+function closeTab(tabs: Tabs, id: string): void {
+  // When Bases is the only tab, keep its owner open for the pop-out and library actions.
+  if (tabs.numTabs === 1) tabs.addLibraryTab({ select: false });
+  tabs.close(id, { skipHistory: true });
+}
+
+function openTab(session: Session): void {
+  const { owner } = session;
   const { id, container } = session.tabs.add({
     type: TAB_TYPE,
     title: NAME,
@@ -425,7 +411,7 @@ function openTab(owner: Window): void {
     session.tabs.select(id);
     focus();
   } catch (error) {
-    guarded(() => session.tabs.close(id));
+    guarded(() => closeTab(session.tabs, id));
     throw error;
   }
 }
@@ -456,9 +442,7 @@ function focusExisting(owner?: Window): true | Promise<void> | undefined {
 }
 
 function isMain(window: Window | null | undefined): window is Main {
-  return (
-    !!window && !window.closed && typeof (window as Partial<Main>).Zotero_Tabs?.add === 'function'
-  );
+  return !!window && !window.closed && !!(window as Partial<Main>).ZoteroPane?.loadedPromise;
 }
 
 function closeSession(owner: Window, nativeClose: boolean): void {
@@ -469,14 +453,13 @@ function closeSession(owner: Window, nativeClose: boolean): void {
   session.tab = undefined;
   if (tab) {
     guarded(tab.dispose);
-    if (nativeClose && !owner.closed) guarded(() => session.tabs.close(tab.id));
+    if (nativeClose && !owner.closed) guarded(() => closeTab(session.tabs, tab.id));
   }
   const popup = session.popup;
   if (popup) {
     guarded(popup.detach);
     if (!popup.window.closed) guarded(() => popup.window.close());
   }
-  if (!owner.closed) guarded(session.detach);
 }
 
 export function startup({ id, rootURI }: RootData): void {
@@ -516,15 +499,22 @@ export function startup({ id, rootURI }: RootData): void {
         return isMain(owner) ? owner : null;
       },
       defaultMode: () => globalPreferences().read().openMode,
-      open(owner, mode) {
-        if (mode === 'tab') {
-          openTab(owner);
+      async open(owner, mode) {
+        if (!isMain(owner)) throw new Error('Cannot open Zotero Bases in this window');
+        await owner.ZoteroPane.loadedPromise;
+        const tabs = owner.Zotero_Tabs;
+        if (tabs.selectedIsLibrary) await owner.ZoteroPane.waitForLibraryView(tabs.selectedID);
+        if (owner.closed || registration !== registered)
+          throw new Error('Cannot open Zotero Bases in this window');
+        const focused = focusExisting(owner);
+        if (focused) {
+          if (focused !== true) await focused;
           return;
         }
         const session = sessionFor(owner);
-        if (!session) throw new Error('Cannot open Zotero Bases in this window');
         startLibrarySync();
-        return openPopup(session);
+        if (mode === 'tab') openTab(session);
+        else await openPopup(session);
       },
     });
     paneRegistration = paneRegistration

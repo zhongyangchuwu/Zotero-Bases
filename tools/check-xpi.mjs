@@ -51,6 +51,6 @@ const zotero = manifest.applications.zotero;
 const updates = JSON.parse(await readFile('build/updates.json', 'utf8'));
 assert.equal(manifest.version, pkg.version);
 assert.deepEqual(updates, createUpdateFeed(manifest, xpi), 'Update feed does not match the XPI');
-assert.equal(zotero.strict_min_version, '10.0');
-assert.equal(zotero.strict_max_version, '10.0.*');
+assert.equal(zotero.strict_min_version, '11.0');
+assert.equal(zotero.strict_max_version, '11.*');
 console.log(`Verified ${count} XPI members, version ${manifest.version}`);

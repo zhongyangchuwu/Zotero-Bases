@@ -37,7 +37,7 @@ const FIELD_ICONS: Readonly<Partial<Record<string, Icon>>> = {
 };
 
 const DOCUMENT_ICON = themed(16, 'document');
-// Zotero 10.0.8 ships both theme variants for these names. Only build URLs for known assets.
+// Only build URLs for item types with both theme variants.
 const ITEM_TYPE_ICONS: Partial<Record<string, Icon>> = Object.assign(Object.create(null), {
   attachment: ATTACHMENT_ICONS.file,
 });
