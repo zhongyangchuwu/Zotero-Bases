@@ -4,14 +4,18 @@ import {
   NATIVE_COLUMN_BY_KEY,
   NATIVE_COLUMN_DEFINITIONS,
   NATIVE_COLUMNS,
+  isBibliographicRow,
   isNativeColumn,
   type BoardSettings,
   type BulkChange,
+  type BulkResult,
   type Catalog,
   type Column,
   type ConfigChange,
   type Direction,
   type Filter,
+  type FilterGroup,
+  type FilterLogic,
   type Density,
   type Grouping,
   type MutationResult,
@@ -22,7 +26,6 @@ import {
   type PropertyType,
   type PropertyValue,
   type Row,
-  type SortRule,
   type View,
   type TagColorRule,
   type WorkspaceHost,
@@ -40,6 +43,15 @@ import {
   laneProperties,
 } from './board-model';
 import { createCellRenderers, optionTone } from './cell-renderers';
+import { createCommands } from './commands';
+import { createQuickFilters, validPin } from './quick-filters';
+import { createReadingCards } from './reading-cards';
+import { readingCardsCSS } from './reading-cards.css';
+import { metricColumns, readingRating, summarize, type Metric } from './reading-metrics';
+import { readingToolsCSS } from './reading-tools.css';
+import { createReviewMenu } from './review-menu';
+import type { ReviewHost } from './review-native';
+import type { ReviewData } from './review-export';
 import { scopeCustomCSS } from './custom-css';
 import { createFieldIcon } from './field-icons';
 import { frozenColumns, horizontalReveal, type FrozenColumns } from './frozen-columns';
@@ -52,6 +64,11 @@ import {
 import { groupRows, isGroupProperty, type RowGroup } from './grouping';
 import { messages, type Language } from './i18n';
 import { createInlineCalendar } from './inline-calendar';
+import { inspectorCSS } from './inspector.css';
+import type { NativeControls } from './library-actions';
+import { libraryActionsCSS } from './library-actions.css';
+import { libraryShellCSS } from './library-shell.css';
+import { createLibraryWorkspace } from './library-workspace';
 import { createPopover } from './popover';
 import { popoverCSS } from './popover.css';
 import { isISODate, webURL } from './property-values';
@@ -90,6 +107,15 @@ const words = {
   newView: ['New view', '新建视图'],
   newTable: ['New table view', '新建表格视图'],
   newBoard: ['New board view', '新建看板视图'],
+  newDigest: ['New digest view', '新建摘要流视图'],
+  newGallery: ['New gallery view', '新建画廊视图'],
+  switchToDigest: ['Switch to digest view', '切换为摘要流视图'],
+  switchToGallery: ['Switch to gallery view', '切换为画廊视图'],
+  abstracts: ['Abstracts', '摘要'],
+  gallerySize: ['Card size', '卡片大小'],
+  aggregate: ['Statistics', '统计'],
+  mean: ['Average', '平均值'],
+  sum: ['Sum', '总和'],
   switchToTable: ['Switch to table view', '切换为表格视图'],
   switchToBoard: ['Switch to board view', '切换为看板视图'],
   lanes: ['Lanes', '泳道'],
@@ -168,7 +194,14 @@ const words = {
   openLink: ['Open external link', '打开外部链接'],
   copyDOI: ['Copy DOI', '复制 DOI'],
   filters: ['Filters', '筛选'],
-  filterAnd: ['Match all conditions', '符合所有条件'],
+  filterAnd: ['AND · Match all', 'AND · 全部符合'],
+  filterOr: ['OR · Match any', 'OR · 任一符合'],
+  filterLogic: ['Match conditions', '条件关系'],
+  addFilterGroup: ['Add group', '添加条件组'],
+  removeFilterGroup: ['Remove group', '移除条件组'],
+  pinFilter: ['Pin quick filter', '固定为快捷胶囊'],
+  unpinFilter: ['Unpin quick filter', '取消固定'],
+  withinDays: ['In the last', '最近'],
   filterColumn: ['Filter field', '筛选字段'],
   filterOperator: ['Filter condition', '筛选条件'],
   filterValue: ['Filter value', '筛选值'],
@@ -271,6 +304,10 @@ const words = {
   loadError: ['Items could not be loaded.', '无法加载条目。'],
   retry: ['Retry', '重试'],
   actionError: ['Could not save this change.', '无法保存此项更改。'],
+  citationError: [
+    'Could not copy. Check Zotero’s Quick Copy format.',
+    '复制失败，请检查 Zotero 的快速复制格式。',
+  ],
   propertyError: [
     'Could not save. Check that the key or option name is valid and not already in use.',
     '无法保存。请检查属性键或选项名是否有效，以及是否已被使用。',
@@ -293,13 +330,16 @@ function named(element: HTMLElement, label: string): void {
   element.title = label;
 }
 
-interface WorkspaceOptions {
+interface WorkspaceOptions extends NativeControls {
   language: Language;
   popOut?: () => void;
   sync?: SyncPort;
   global?: GlobalPreferenceStore;
   openPreferences?: () => void;
   linkActions?: { open(url: string): void; copy(text: string): void };
+  thumbnail?: Parameters<typeof createReadingCards>[1]['thumbnail'];
+  review?: ReviewHost;
+  openNote?(id: number): Promise<void>;
 }
 
 type ActiveCell = { key: string; column: Column };
@@ -310,6 +350,7 @@ interface WorkspaceState {
   catalog?: Catalog;
   search: string;
   selected: Set<number>;
+  selectedID?: number;
   selectionAnchor?: number;
   foldedGroups: Set<RowGroup['value']>;
   activeCell?: ActiveCell;
@@ -366,6 +407,8 @@ function mountWorkspaceSurface(
   let pendingViews = 0;
   let disposed = false;
   let loadTicket = 0;
+  let refreshing = false;
+  let refreshQueued = false;
   let catalog = restored?.catalog;
   let loadedScope = restored?.scope;
   let result: QueryResult | undefined;
@@ -374,7 +417,7 @@ function mountWorkspaceSurface(
   let choosingGroupMember: 'tags' | 'collections' | undefined;
   const selected = restored?.selected ?? new Set<number>();
   let selectionAnchor = restored?.selectionAnchor;
-  let bulkPending = false;
+  let bulkPending = 0;
   const layout = new VirtualLayout();
   const tableKeys = new TableKeys();
   let entries: readonly VirtualRow[] = [];
@@ -409,6 +452,9 @@ function mountWorkspaceSurface(
   let updateEditorColors: (() => void) | undefined;
   let positionEditor: (() => void) | undefined;
   let renderedCardFields: readonly Column[] = [];
+  let metric: Metric | undefined;
+  let ratingField: Property | undefined;
+  let focusedReadingID: number | undefined;
   let cardRevision = 0;
   const pendingRenders = new Map<HTMLElement, EventListener>();
   const cells = createCellRenderers(doc, {
@@ -416,6 +462,7 @@ function mountWorkspaceSurface(
     authorFormat: () => globals.authorFormat,
     columnName,
     open: openRow,
+    select: host.inspector ? (row) => library?.activate(row.id) : undefined,
     tagColor: (row, label) => tagColor(row, label),
     linkActions: options.linkActions,
     toggle(row, property, checked) {
@@ -535,7 +582,16 @@ function mountWorkspaceSurface(
   }
 
   const style = element('style');
-  style.textContent = workspaceCSS + popoverCSS + boardCSS + boardCardsCSS;
+  style.textContent =
+    workspaceCSS +
+    popoverCSS +
+    boardCSS +
+    boardCardsCSS +
+    libraryShellCSS +
+    inspectorCSS +
+    libraryActionsCSS +
+    readingCardsCSS +
+    readingToolsCSS;
   const customStyle = element('style');
   const surface = element('section', 'zb-workspace');
   surface.tabIndex = -1;
@@ -594,14 +650,22 @@ function mountWorkspaceSurface(
   newViewPane.append(
     viewAction(t('newTable'), () => createView(false, 'table')),
     viewAction(t('newBoard'), () => createView(false, 'board')),
+    viewAction(t('newDigest'), () => createView(false, 'digest')),
+    viewAction(t('newGallery'), () => createView(false, 'gallery')),
   );
-  const layoutAction = viewAction(t('switchToBoard'), switchLayout);
+  const layoutActions = {
+    table: viewAction(t('switchToTable'), () => switchLayout('table')),
+    board: viewAction(t('switchToBoard'), () => switchLayout('board')),
+    digest: viewAction(t('switchToDigest'), () => switchLayout('digest')),
+    gallery: viewAction(t('switchToGallery'), () => switchLayout('gallery')),
+  };
+  for (const [name, control] of Object.entries(layoutActions)) control.dataset.layoutChoice = name;
   const copyViewButton = viewAction(t('copyView'), () => createView(true));
   const renameViewButton = viewAction(t('renameView'), startViewRename);
   const deleteViewButton = viewAction(t('deleteView'), deleteView, 'zb-danger');
   actions.append(
     viewAction(t('viewSettings'), showColumns),
-    layoutAction,
+    ...Object.values(layoutActions),
     copyViewButton,
     renameViewButton,
     deleteViewButton,
@@ -620,7 +684,7 @@ function mountWorkspaceSurface(
   panel.id = `${mountId}-panel`;
   panel.setAttribute('role', 'tabpanel');
   const toolbar = element('div', 'zb-bar zb-toolbar');
-  const scopeSlot = element('label', 'zb-line');
+  const scopeSlot = element('label', 'zb-line zb-scope');
   const sortPane = createPane(t('sort'));
   const filterPane = createPane(t('filters'));
   const groupPane = createPane(t('grouping'));
@@ -654,6 +718,25 @@ function mountWorkspaceSurface(
   );
   density.addEventListener('change', () => updateView({ density: density.value as Density }));
   const densityControl = withChevron(density);
+  const abstracts = button(
+    t('abstracts'),
+    () => updateView({ hideAbstracts: !activeView().hideAbstracts }),
+    'zb-tool',
+  );
+  abstracts.dataset.action = 'abstracts';
+  const sizes = element('div', 'zb-card-sizes');
+  sizes.setAttribute('role', 'group');
+  named(sizes, t('gallerySize'));
+  for (const gallerySize of ['S', 'M', 'L'] as const) {
+    const control = button(
+      gallerySize,
+      () => updateView({ gallerySize }),
+      'zb-tool',
+      `${t('gallerySize')} · ${gallerySize}`,
+    );
+    control.dataset.size = gallerySize;
+    sizes.append(control);
+  }
   const searchField = element('div', 'zb-search');
   searchField.id = `${mountId}-search`;
   const searchToggle = button(
@@ -708,6 +791,8 @@ function mountWorkspaceSurface(
     scopeSlot,
     sortTool,
     filterTool,
+    abstracts,
+    sizes,
     groupTool,
     laneTool,
     columnTool,
@@ -716,6 +801,16 @@ function mountWorkspaceSurface(
     retry,
     searchField,
   );
+  const quick = createQuickFilters(doc, {
+    language: options.language,
+    popovers,
+    view: activeView,
+    properties: () => preferences.properties,
+    catalog: () => catalog,
+    rating: (row) => readingRating(row, ratingField),
+    change: () => evaluate(true),
+    save: (quickFilters) => updateView({ quickFilters }),
+  });
   const bulkBar = element('section', 'zb-bulk zb-line');
   named(bulkBar, t('bulkEdit'));
   bulkBar.hidden = true;
@@ -723,15 +818,25 @@ function mountWorkspaceSurface(
   selectionCount.setAttribute('aria-live', 'polite');
   const bulkActions = element('fieldset', 'zb-line');
   const [bulkPropertyForm, renderBulkProperty] = buildBulkPropertyForm();
-  bulkActions.append(bulkPropertyForm, buildBulkTagForm());
-  bulkBar.append(selectionCount, button(t('clearSelection'), clearSelection), bulkActions);
+  const bulkTagForm = buildBulkTagForm();
+  const clearSelected = button(t('clearSelection'), clearSelection);
+  bulkActions.append(bulkPropertyForm, bulkTagForm);
+  bulkBar.append(selectionCount, clearSelected, bulkActions);
   const tableWrap = element('div', 'zb-table-wrap');
   tableWrap.tabIndex = 0;
   tableWrap.setAttribute('aria-label', t('table'));
   const boardRoot = element('div', 'zb-board');
   const board = createBoard(boardRoot, {
     language: options.language,
-    card: (row, card) => boardCards.render(card, row, renderedCardFields, preferences.properties),
+    card(row, card) {
+      boardCards.render(card, row, renderedCardFields, preferences.properties);
+      const check = selectionCheckbox(row);
+      check.className = 'zb-card-select';
+      check.tabIndex = 0;
+      card.append(check);
+      card.dataset.selected = String(check.checked);
+      card.toggleAttribute('data-current', library?.activeID() === row.id);
+    },
     toggle: toggleLane,
     async write(row, property, value) {
       showStatus('');
@@ -760,14 +865,160 @@ function mountWorkspaceSurface(
     },
   });
   const count = element('div', 'zb-table-status');
+  const footer = element('div', 'zb-summary');
+  const stats = element('span', 'zb-metrics');
+  const aggregateChoice = element('select', 'zb-aggregate-choice');
+  named(aggregateChoice, t('aggregate'));
+  aggregateChoice.addEventListener('change', () => {
+    const value = aggregateChoice.value;
+    metric = value
+      ? {
+          operation: value.startsWith('mean:') ? 'mean' : 'sum',
+          column: value.slice(value.indexOf(':') + 1) as Column,
+        }
+      : undefined;
+    cardRevision++;
+    stats.textContent = aggregate(result?.rows ?? []);
+    if (isReading()) renderReading(false);
+    else if (!isBoard()) renderTable();
+  });
+  const review = createReviewMenu(doc, {
+    language: options.language,
+    popovers,
+    review: options.review,
+    openNote: options.openNote,
+    copy: options.linkActions?.copy,
+    snapshot: reviewData,
+    status: showStatus,
+    destination: () =>
+      catalog?.navigation?.find(
+        (entry) => entry.id === (activeView().scope === 'all' ? 'user' : activeView().scope),
+      ),
+  });
+  footer.append(count, stats, aggregateChoice, review.trigger);
+  const readingRoot = element('div', 'zb-reading');
   const tagValues = element('datalist');
   tagValues.id = `${mountId}-filter-tags`;
   count.setAttribute('aria-live', 'polite');
   const rowProbe = element('span', 'zb-row-probe');
   rowProbe.setAttribute('aria-hidden', 'true');
-  panel.append(toolbar, warning, bulkBar, status, tableWrap, boardRoot, count);
+  const commands = createCommands(doc, {
+    language: options.language,
+    popovers,
+    views: () => preferences.views,
+    viewName: displayViewName,
+    scopes: () => catalog?.navigation ?? [],
+    rows: () => {
+      const id = library?.activeID() ?? focusedReadingID;
+      return (
+        result?.rows.filter((row) => (selected.size ? selected.has(row.id) : row.id === id)) ?? []
+      );
+    },
+    select: selectView,
+    navigate: (scope) => updateView({ scope }),
+    layout: switchLayout,
+    theme: (appearance) =>
+      options.global
+        ? options.global.set('appearance', appearance)
+        : applyGlobals({ ...globals, appearance }),
+    exportView: review.open,
+    move(rows, scope) {
+      const current = catalog?.navigation?.find((entry) => entry.id === activeView().scope);
+      const removeFrom =
+        current?.kind === 'collection' && current.id !== scope.id ? current.id : undefined;
+      void runBulk(
+        { kind: 'collection', scope: scope.id, add: true, removeFrom },
+        rows.map((row) => row.id),
+      );
+    },
+    tag: (rows, tag) =>
+      void runBulk(
+        { kind: 'tag', tag, add: true },
+        rows.map((row) => row.id),
+      ),
+    pdf: (row) => openRow(row, true),
+    cite(rows) {
+      void host.lifecycle
+        ?.copy(
+          rows.map((row) => row.id),
+          'citation',
+        )
+        .then(
+          () => showStatus(zh ? '已复制引用。' : 'Citation copied.'),
+          () => showStatus(t('citationError'), true),
+        );
+    },
+  });
+  top.append(commands.trigger);
+  panel.append(
+    toolbar,
+    quick.root,
+    warning,
+    bulkBar,
+    status,
+    tableWrap,
+    boardRoot,
+    readingRoot,
+    footer,
+  );
   surface.append(top, panel, tagValues, rowProbe);
   root.append(style, customStyle, surface);
+  const library = createLibraryWorkspace({
+    surface,
+    panel,
+    top,
+    bulkBar,
+    bulkActions,
+    popovers,
+    host,
+    selected,
+    bulkPropertyForm,
+    bulkTagForm,
+    clearSelection: clearSelected,
+    viewControls,
+    selectedID: restored?.selectedID,
+    language: options.language,
+    initial: globals.shell,
+    onChange: (shell) => options.global?.set('shell', shell),
+    copyKeys: options.copyKeys,
+    droppedFiles: options.droppedFiles,
+    scope: () => activeView().scope,
+    navigate(scope) {
+      if (scope !== activeView().scope) updateView({ scope });
+    },
+    bulk: runBulk,
+    summary: showBulkSummary,
+    status: showStatus,
+    error: () => showStatus(t('actionError'), true),
+  });
+  const reading = createReadingCards(readingRoot, {
+    language: options.language,
+    selected,
+    checkbox: selectionCheckbox,
+    thumbnail: options.thumbnail,
+    active: () => library?.activeID() ?? focusedReadingID,
+    activate(id) {
+      focusedReadingID = id;
+      library?.activate(id);
+    },
+    open: (row) => openRow(row, true),
+    rating: (row) => readingRating(row, ratingField),
+    rate(row, stars) {
+      if (!row.writable || row.deleted) return;
+      if (ratingField && isBibliographicRow(row))
+        rateRow(row, ratingField, stars ? String(stars) : null);
+      else if (host.setStarTag) saveCell(host.setStarTag(row.id, stars));
+    },
+    columnName,
+    tagColor: (row, label) => tagColor(row, label),
+    menu: (row, anchor, mode) => library?.cardMenu(row, anchor, mode),
+    groupLabel,
+    aggregate,
+    toggleGroup({ value }) {
+      if (!foldedGroups.delete(value)) foldedGroups.add(value);
+      renderReading(false);
+    },
+  });
   updateAppearance();
   syncSearchMode();
   narrowWindow?.addEventListener('change', syncSearchMode);
@@ -799,10 +1050,12 @@ function mountWorkspaceSurface(
     new window.ResizeObserver((changes) => {
       if (changes.some(({ target }) => target === rowProbe)) rowGeometryDirty = true;
       updateFrozenColumns();
+      if (library) syncSearchMode();
       scheduleWindow();
     });
   resizeObserver?.observe(tableWrap);
   resizeObserver?.observe(rowProbe);
+  if (library) resizeObserver?.observe(panel);
   surface.addEventListener('pointerdown', dismissSearchOutside);
   if (narrowWindow) surface.addEventListener('focusin', dismissSearchOutside);
 
@@ -821,7 +1074,8 @@ function mountWorkspaceSurface(
   }
 
   function syncSearchMode(): void {
-    const compact = narrowWindow?.matches === true;
+    const compact =
+      narrowWindow?.matches === true || !!(library && panel.clientWidth && panel.clientWidth < 850);
     if (searchToggle.hidden === !compact) return;
     const focused = doc.activeElement;
     surface.toggleAttribute('data-compact-search', compact);
@@ -860,6 +1114,9 @@ function mountWorkspaceSurface(
       if (isBoard()) {
         cardRevision++;
         renderBoard();
+      } else if (isReading()) {
+        cardRevision++;
+        renderReading(false);
       } else renderTable();
     } else if (previous.appearance !== next.appearance || previous.customCSS !== next.customCSS) {
       widthGeometryChanged();
@@ -897,16 +1154,21 @@ function mountWorkspaceSurface(
       event.isComposing ||
       event.keyCode === 229 ||
       composingSearch ||
-      event.altKey ||
-      event.shiftKey
+      event.altKey
     )
       return;
+    if (library?.key(event, target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.shiftKey) return;
 
     if (event.ctrlKey || event.metaKey) {
       const focused = doc.activeElement;
       if (
         event.ctrlKey === event.metaKey ||
-        event.key.toLowerCase() !== 'f' ||
+        !['f', 'k'].includes(event.key.toLowerCase()) ||
         event.repeat ||
         !focused ||
         !surface.contains(focused) ||
@@ -915,8 +1177,11 @@ function mountWorkspaceSurface(
         (focused !== search && focused.closest(EDITABLE_KEYS))
       )
         return;
-      focusSearch();
-      search.select();
+      if (event.key.toLowerCase() === 'k') commands.open(focused as HTMLElement);
+      else {
+        focusSearch();
+        search.select();
+      }
     } else if (popovers.isOpen()) {
       if (event.key !== 'Escape' || event.repeat) return;
       if (!popovers.isOpen(columnPane) || !columnSearch.value) {
@@ -975,7 +1240,7 @@ function mountWorkspaceSurface(
     const focused = doc.activeElement as HTMLElement | null;
     const inTable =
       !tableWrap.hidden && tableWrap.contains(target) && focused && tableWrap.contains(focused);
-    if (selected.size && (inSearch || inTable)) {
+    if (selected.size && (inSearch || inTable || readingRoot.contains(target))) {
       clearSelection();
       return true;
     }
@@ -1016,6 +1281,10 @@ function mountWorkspaceSurface(
     return view.layout === 'board';
   }
 
+  function isReading(view = activeView()): boolean {
+    return view.layout === 'digest' || view.layout === 'gallery';
+  }
+
   function currentBoard(): BoardSettings {
     return activeView().board ?? defaultBoardSettings(preferences.properties);
   }
@@ -1024,16 +1293,25 @@ function mountWorkspaceSurface(
     updateView({ board: { ...currentBoard(), ...change } });
   }
 
-  function switchLayout(): void {
-    const view = activeView();
-    if (isBoard(view)) updateView({ layout: 'table' });
-    else updateView({ layout: 'board', board: currentBoard() });
+  function switchLayout(layout: ViewLayout): void {
+    if ((activeView().layout ?? 'table') === layout) return;
+    updateView(layout === 'board' ? { layout, board: currentBoard() } : { layout });
   }
 
   function syncLayout(): void {
     const enabled = isBoard();
-    surface.dataset.layout = enabled ? 'board' : 'table';
-    layoutAction.textContent = t(enabled ? 'switchToTable' : 'switchToBoard');
+    const view = activeView();
+    const layout = view.layout ?? 'table';
+    surface.dataset.layout = layout;
+    for (const [key, control] of Object.entries(layoutActions)) control.hidden = key === layout;
+    abstracts.hidden = layout !== 'digest';
+    abstracts.setAttribute('aria-pressed', String(!view.hideAbstracts));
+    sizes.hidden = layout !== 'gallery';
+    for (const button of sizes.querySelectorAll('button'))
+      button.setAttribute(
+        'aria-pressed',
+        String(button.dataset.size === (view.gallerySize ?? 'M')),
+      );
     const fields = t(enabled ? 'cardFields' : 'columns');
     const fieldSearch = t(enabled ? 'searchCardFields' : 'searchColumns');
     columnTool.textContent = fields;
@@ -1043,8 +1321,9 @@ function mountWorkspaceSurface(
     columnSearch.placeholder = fieldSearch;
     groupTool.hidden = enabled;
     laneTool.hidden = !enabled;
-    densityControl.hidden = enabled;
-    tableWrap.hidden = enabled;
+    densityControl.hidden = layout !== 'table';
+    tableWrap.hidden = layout !== 'table';
+    readingRoot.hidden = !isReading();
     boardRoot.hidden = !enabled;
   }
 
@@ -1116,6 +1395,9 @@ function mountWorkspaceSurface(
       if (isBoard()) {
         cardRevision++;
         if (!changedProperties && !changedViews) renderBoard();
+      } else if (isReading()) {
+        cardRevision++;
+        if (!changedProperties && !changedViews) renderReading(false);
       } else repaintPills('tags');
     }
     if (!changedProperties && !changedViews) return;
@@ -1125,7 +1407,11 @@ function mountWorkspaceSurface(
     }
     const view = activeView();
     const boardLayout = isBoard(view);
-    const changedLayout = isBoard(previousView) !== boardLayout;
+    const changedLayout = (previousView.layout ?? 'table') !== (view.layout ?? 'table');
+    const changedReading =
+      previousView.gallerySize !== view.gallerySize ||
+      previousView.hideAbstracts !== view.hideAbstracts;
+    const changedPins = !same(previousView.quickFilters, view.quickFilters);
     const changedBoard = boardLayout && !same(previousView.board, view.board);
     const changedBoardFields =
       changedBoard &&
@@ -1135,7 +1421,10 @@ function mountWorkspaceSurface(
     const changedScope = previousView.scope !== view.scope;
     const changedColumns = !same(previousView.columns, view.columns);
     const changedSort = !same(previousView.sorts, view.sorts);
-    const changedFilters = !same(previousView.filters, view.filters);
+    const changedFilters =
+      !same(previousView.filters, view.filters) ||
+      previousView.filterLogic !== view.filterLogic ||
+      !same(previousView.filterGroups, view.filterGroups);
     const changedGrouping = !same(previousView.group, view.group);
     const changedDensity = previousView.density !== view.density;
     const changedWidths = !same(previousView.columnWidths, view.columnWidths);
@@ -1153,17 +1442,28 @@ function mountWorkspaceSurface(
     ) {
       foldedGroups.clear();
     }
-    if (changedActive || changedScope || changedFilters || changedLayout) clearSelection();
+    if (changedActive || changedScope || changedFilters) clearSelection();
+    if (changedActive) quick.reset();
+    if (changedActive || changedScope) focusedReadingID = undefined;
+    if ((changedActive || changedScope || changedLayout) && isReading(previousView))
+      reading.clear();
     if ((changedActive || changedScope || changedLayout) && isBoard(previousView)) board.clear();
     if (changedLayout) {
       popovers.close(false);
-      syncLayout();
+      if (!tableWrap.hidden) {
+        mounted.clear();
+        tableBody = undefined;
+        entries = [];
+        layout.replace(entries);
+        tableWrap.replaceChildren();
+      }
     }
+    if (changedLayout || changedReading || changedActive) syncLayout();
     if (changedActive) {
       stopViewRename();
       popovers.close(false);
     }
-    if (!boardLayout) {
+    if (!boardLayout && !isReading(view)) {
       if (changedActive || changedDensity || changedLayout) syncDensity();
       if (changedActive || changedWidths) updateTableWidths();
       if (previousView.frozenCount !== view.frozenCount) updateFrozenColumns();
@@ -1175,14 +1475,15 @@ function mountWorkspaceSurface(
       renderBulkProperty();
       updatePropertyHint();
     }
-    if (changedProperties || changedBoardFields) cardRevision++;
+    if (changedProperties || changedBoardFields || changedColumns || changedReading) cardRevision++;
     if (changedColumns || changedProperties || changedActive || changedLayout || changedBoardFields)
       renderColumns();
     if (boardLayout && (changedBoard || changedProperties || changedActive || changedLayout))
       renderLanes();
     if (changedSort || changedProperties || changedActive) renderSort();
     if (changedColumns || changedProperties) resetMeasurements = true;
-    if (changedProperties || changedActive || (changedFilters && !keepFilterInput)) renderFilters();
+    if (changedProperties || changedPins || changedActive || (changedFilters && !keepFilterInput))
+      renderFilters();
     if (changedProperties || changedActive || changedScope || changedGrouping) renderGrouping();
     const reset =
       changedActive ||
@@ -1204,6 +1505,8 @@ function mountWorkspaceSurface(
       changedFilters ||
       changedGrouping ||
       changedLayout ||
+      changedPins ||
+      changedReading ||
       changedBoardFields
     ) {
       evaluate(reset);
@@ -1274,7 +1577,10 @@ function mountWorkspaceSurface(
           {
             name: unique,
             id,
-            scope: host.initialScope(),
+            scope:
+              viewLayout === 'digest' || viewLayout === 'gallery'
+                ? source.scope
+                : host.initialScope(),
             layout: viewLayout,
             density: globals.defaultDensity,
           },
@@ -1361,9 +1667,12 @@ function mountWorkspaceSurface(
 
   function renderScope(): void {
     const scope = activeView().scope;
-    const items = host
-      .scopes()
-      .map(({ id, label }): [string, string] => [id, id === 'all' ? t('allLibraries') : label]);
+    const items = (catalog?.navigation ?? host.scopes()).map(({ id, label }): [string, string] => {
+      if (id === 'all') label = t('allLibraries');
+      else if (id.endsWith('/@trash')) label = zh ? '回收站' : 'Trash';
+      else if (id.endsWith('/@unfiled')) label = zh ? '未归类条目' : 'Unfiled Items';
+      return [id, label];
+    });
     if (!items.some(([id]) => id === scope)) items.push([scope, t('unavailable')]);
     const current = scopeSlot.querySelector('select');
     if (
@@ -1961,6 +2270,7 @@ function mountWorkspaceSurface(
   }
 
   function defaultOperand(column: Column, operator: Operator): string {
+    if (operator === 'withinDays') return '7';
     if (operator === 'has' || operator === 'missing') return '';
     if (
       (isNativeColumn(column) && NATIVE_COLUMN_BY_KEY[column].valueType === 'boolean') ||
@@ -1976,107 +2286,198 @@ function mountWorkspaceSurface(
     return { column, operator, value: defaultOperand(column, operator) };
   }
 
-  function replaceFilter(index: number, filter: Filter, keepFilterInput = false): void {
-    const filters = [...activeView().filters];
-    filters[index] = filter;
-    updateView({ filters }, keepFilterInput);
+  function rulesOf(view: View, group: number) {
+    return group < 0 ? view.filters : (view.filterGroups?.[group]?.filters ?? []);
+  }
+
+  function changeRules(group: number, filters: readonly Filter[], keepFilterInput = false) {
+    if (group < 0) updateView({ filters }, keepFilterInput);
+    else
+      updateView(
+        {
+          filterGroups: activeView().filterGroups?.map((item, at) =>
+            at === group ? { ...item, filters } : item,
+          ),
+        },
+        keepFilterInput,
+      );
+  }
+
+  function filterCount(view: View) {
+    return (
+      view.filters.length + (view.filterGroups?.reduce((n, g) => n + g.filters.length, 0) ?? 0)
+    );
   }
 
   function renderFilters(): void {
     renderRegion(filterPane, () => {
       const view = activeView();
-      const heading = element('strong', '', t('filterAnd'));
-      const list = element('div', 'zb-pane-list');
-      for (const [index, filter] of view.filters.entries()) {
-        const line = element('div', 'zb-line');
-        const context = String(index + 1);
-        const items = columnItems();
-        if (!items.some(([column]) => column === filter.column)) {
-          items.push([filter.column, `${columnName(filter.column)} (${t('unavailable')})`]);
-        }
-        const column = select(scopedName(t('filterColumn'), context), items, filter.column);
-        focusKey(column, `column:${index}`);
-        column.addEventListener('change', () =>
-          replaceFilter(index, defaultFilter(column.value as Column)),
+      const groups = view.filterGroups ?? [];
+      function block(group: number) {
+        const nested = group >= 0;
+        const box = element('div', nested ? 'zb-filter-group zb-pane-list' : 'zb-pane-list');
+        const heading = element('div', 'zb-line zb-filter-logic');
+        const label = nested ? `${t('filterLogic')} · ${group + 1}` : t('filterLogic');
+        const logic = select(
+          label,
+          [
+            ['and', t('filterAnd')],
+            ['or', t('filterOr')],
+          ],
+          nested ? groups[group]!.logic : (view.filterLogic ?? 'and'),
         );
-        const rawOperators = filterOperators(filter.column, preferences.properties);
-        const operatorName = (operator: Operator): string =>
-          filter.column === 'collections'
-            ? t(
-                operator === 'contains'
-                  ? 'belongs'
-                  : operator === 'notContains'
-                    ? 'notBelongs'
-                    : operator,
-              )
-            : t(operator);
-        const operators = rawOperators.map((operator): [Operator, string] => [
-          operator,
-          operatorName(operator),
-        ]);
-        if (!rawOperators.includes(filter.operator)) {
-          operators.push([
-            filter.operator,
-            `${operatorName(filter.operator)} (${t('unavailable')})`,
-          ]);
-        }
-        const operand = select(
-          scopedName(t('filterOperator'), context),
-          operators,
-          filter.operator,
-        );
-        focusKey(operand, `operator:${index}`);
-        operand.addEventListener('change', () => {
-          const operator = operand.value as Operator;
-          replaceFilter(index, {
-            column: filter.column,
-            operator,
-            value: defaultOperand(filter.column, operator),
-          });
+        focusKey(logic, `logic:${group}`);
+        logic.addEventListener('change', () => {
+          const value = logic.value as FilterLogic;
+          if (!nested) updateView({ filterLogic: value });
+          else
+            updateView({
+              filterGroups: activeView().filterGroups?.map((item, i) =>
+                i === group ? { ...item, logic: value } : item,
+              ),
+            });
         });
-        line.append(withChevron(column), withChevron(operand));
-        if (filter.operator !== 'has' && filter.operator !== 'missing') {
-          const field = filterValueInput(filter, context);
-          let current = filter;
-          field.addEventListener(field.localName === 'select' ? 'change' : 'input', () => {
-            const latest = activeView();
-            if (
-              latest.id !== view.id ||
-              !same(latest.filters[index], current) ||
-              current.value === field.value
-            )
-              return;
-            current = { ...current, value: field.value };
-            replaceFilter(index, current, true);
-          });
-          focusKey(field, `value:${index}`);
-          line.append(
-            field.localName === 'select' ? withChevron(field as HTMLSelectElement) : field,
+        heading.append(withChevron(logic));
+        if (nested)
+          heading.append(
+            button(
+              '×',
+              () =>
+                updateView({
+                  filterGroups: activeView().filterGroups?.filter((_, i) => i !== group),
+                }),
+              'zb-order-button',
+              `${t('removeFilterGroup')} · ${group + 1}`,
+            ),
           );
+        box.append(heading);
+        for (const [index, filter] of rulesOf(view, group).entries()) {
+          const line = element('div', 'zb-line zb-filter-rule');
+          const context = nested ? `${group + 1}.${index + 1}` : String(index + 1);
+          function replaceFilter(index: number, next: Filter, keep = false) {
+            const filters = [...rulesOf(activeView(), group)];
+            filters[index] = next;
+            changeRules(group, filters, keep);
+          }
+          const items = columnItems();
+          if (!items.some(([column]) => column === filter.column)) {
+            items.push([filter.column, `${columnName(filter.column)} (${t('unavailable')})`]);
+          }
+          const column = select(scopedName(t('filterColumn'), context), items, filter.column);
+          focusKey(column, `column:${context}`);
+          column.addEventListener('change', () =>
+            replaceFilter(index, defaultFilter(column.value as Column)),
+          );
+          const rawOperators = filterOperators(filter.column, preferences.properties);
+          const operatorName = (operator: Operator): string =>
+            filter.column === 'collections'
+              ? t(
+                  operator === 'contains'
+                    ? 'belongs'
+                    : operator === 'notContains'
+                      ? 'notBelongs'
+                      : operator,
+                )
+              : t(operator);
+          const operators = rawOperators.map((operator): [Operator, string] => [
+            operator,
+            operatorName(operator),
+          ]);
+          if (!rawOperators.includes(filter.operator)) {
+            operators.push([
+              filter.operator,
+              `${operatorName(filter.operator)} (${t('unavailable')})`,
+            ]);
+          }
+          const operand = select(
+            scopedName(t('filterOperator'), context),
+            operators,
+            filter.operator,
+          );
+          focusKey(operand, `operator:${context}`);
+          operand.addEventListener('change', () => {
+            const operator = operand.value as Operator;
+            replaceFilter(index, {
+              column: filter.column,
+              operator,
+              value: defaultOperand(filter.column, operator),
+            });
+          });
+          line.append(withChevron(column), withChevron(operand));
+          const pin = button(
+            '',
+            () => quick.togglePin(rulesOf(activeView(), group)[index]!),
+            'zb-filter-pin',
+          );
+          function updatePin(rule: Filter) {
+            pin.hidden = !catalog || !validPin(rule, catalog, preferences.properties);
+            pin.textContent = quick.isPinned(rule) ? t('unpinFilter') : t('pinFilter');
+          }
+          updatePin(filter);
+          if (filter.operator !== 'has' && filter.operator !== 'missing') {
+            const field = filterValueInput(filter, context);
+            let current = filter;
+            field.addEventListener(field.localName === 'select' ? 'change' : 'input', () => {
+              const latest = activeView();
+              if (
+                latest.id !== view.id ||
+                !same(rulesOf(latest, group)[index], current) ||
+                current.value === field.value
+              )
+                return;
+              current = { ...current, value: field.value };
+              replaceFilter(index, current, true);
+              updatePin(current);
+            });
+            focusKey(field, `value:${context}`);
+            line.append(
+              field.localName === 'select' ? withChevron(field as HTMLSelectElement) : field,
+            );
+          }
+          line.append(pin);
+          const remove = button(
+            t('removeFilter'),
+            () => {
+              changeRules(
+                group,
+                rulesOf(activeView(), group).filter((_, at) => at !== index),
+              );
+            },
+            '',
+            scopedName(t('removeFilter'), context),
+          );
+          focusKey(remove, `remove:${context}`);
+          line.append(remove);
+          box.append(line);
         }
-        const remove = button(
-          t('removeFilter'),
-          () => {
-            updateView({ filters: activeView().filters.filter((_, at) => at !== index) });
-          },
-          '',
-          scopedName(t('removeFilter'), context),
-        );
-        focusKey(remove, `remove:${index}`);
-        line.append(remove);
-        list.append(line);
+        const add = button(t('addFilter'), () => {
+          changeRules(group, [...rulesOf(activeView(), group), defaultFilter('title')]);
+        });
+        focusKey(add, `add:${group}`);
+        add.dataset.addCondition = String(group);
+        box.append(add);
+        return box;
       }
-      const add = button(t('addFilter'), () => {
-        updateView({ filters: [...activeView().filters, defaultFilter('title')] });
+      const addGroup = button(t('addFilterGroup'), () => {
+        const group: FilterGroup = { logic: 'or', filters: [defaultFilter('title')] };
+        updateView({ filterGroups: [...(activeView().filterGroups ?? []), group] });
       });
-      focusKey(add, 'add');
-      filterPane.replaceChildren(heading, list, add);
+      filterPane.replaceChildren(block(-1), ...groups.map((_, i) => block(i)), addGroup);
     });
   }
 
   function filterValueInput(filter: Filter, context: string): HTMLInputElement | HTMLSelectElement {
     const { column, value } = filter;
     const label = scopedName(t('filterValue'), context);
+    if (filter.operator === 'withinDays') {
+      const days = ['7', '30', '90'];
+      if (!days.includes(value)) days.push(value);
+      return select(
+        label,
+        days.map((day) => [day, zh ? `${day} 天` : `${day} days`]),
+        value,
+      );
+    }
     const property = propertyFor(column);
     const type = isNativeColumn(column) ? NATIVE_COLUMN_BY_KEY[column].valueType : property?.type;
     if (type === 'boolean' || type === 'checkbox') {
@@ -2108,7 +2509,14 @@ function mountWorkspaceSurface(
   function removeInvalidFilters(): void {
     if (!result?.invalid.length) return;
     const invalid = new Set(result.invalid);
-    updateView({ filters: activeView().filters.filter((_, index) => !invalid.has(index)) });
+    let index = 0;
+    const clean = (filters: readonly Filter[]) => filters.filter(() => !invalid.has(index++));
+    const view = activeView();
+    const filters = clean(view.filters);
+    const filterGroups = view.filterGroups
+      ?.map((group) => ({ ...group, filters: clean(group.filters) }))
+      .filter((group) => group.filters.length);
+    updateView({ filters, ...(filterGroups && { filterGroups }) });
   }
 
   function editByEnterOrBlur(
@@ -2657,25 +3065,32 @@ function mountWorkspaceSurface(
     return form;
   }
 
-  async function runBulk(change: BulkChange): Promise<void> {
-    if (bulkPending || !selected.size) return;
-    const ids = [...selected];
-    bulkPending = true;
+  function showBulkSummary({ changed, skipped, readOnly }: BulkResult): void {
+    showStatus(
+      zh
+        ? `已更新 ${changed} 条，跳过 ${skipped} 条（其中 ${readOnly} 条只读）。`
+        : `Updated ${changed} items; skipped ${skipped} (${readOnly} read-only).`,
+    );
+  }
+
+  async function runBulk(
+    change: BulkChange,
+    ids: readonly number[] = [...selected],
+  ): Promise<void> {
+    if (!ids.length) return;
+    // The host serializes changes. A second palette action can arrive before
+    // the first save commits; keep both selections and the disabled form.
+    bulkPending++;
     bulkActions.disabled = true;
     showStatus('');
     try {
-      const { changed, skipped, readOnly } = await host.bulk(ids, change);
-      showStatus(
-        zh
-          ? `已更新 ${changed} 条，跳过 ${skipped} 条（其中 ${readOnly} 条只读）。`
-          : `Updated ${changed} items; skipped ${skipped} (${readOnly} read-only).`,
-      );
+      showBulkSummary(await host.bulk(ids, change));
     } catch {
       showStatus(t('actionError'), true);
       refresh();
     } finally {
-      bulkPending = false;
-      bulkActions.disabled = false;
+      bulkPending--;
+      bulkActions.disabled = bulkPending > 0;
     }
   }
 
@@ -2684,7 +3099,7 @@ function mountWorkspaceSurface(
     bulkBar.hidden = !selected.size;
     selectionCount.textContent = zh ? `已选择 ${selected.size} 条` : `${selected.size} selected`;
     const summary =
-      searchTerm || activeView().filters.length
+      searchTerm || filterCount(activeView()) || quick.enabled()
         ? zh
           ? `匹配 ${total}／${catalog?.rows.length ?? 0} 条`
           : `Matched ${total} / ${catalog?.rows.length ?? 0} items`
@@ -2692,7 +3107,19 @@ function mountWorkspaceSurface(
           ? `共 ${total} 条`
           : `${total} items`;
     if (count.textContent !== summary) count.textContent = summary;
-    if (tableWrap.hidden) return;
+    library?.syncSelection();
+    if (isReading()) {
+      reading.syncSelection();
+      return;
+    }
+    if (tableWrap.hidden) {
+      for (const check of boardRoot.querySelectorAll<HTMLInputElement>('[data-select-item]')) {
+        check.checked = selected.has(Number(check.dataset.selectItem));
+        const card = check.closest<HTMLElement>('.zb-board-card');
+        if (card) card.dataset.selected = String(check.checked);
+      }
+      return;
+    }
     const header = tableWrap.querySelector<HTMLInputElement>('[data-select-all]');
     if (header) {
       header.disabled = !total;
@@ -2732,6 +3159,18 @@ function mountWorkspaceSurface(
       else selected.delete(id);
     };
     if (extend && selectionAnchor !== undefined) {
+      if ((isBoard() || isReading()) && result) {
+        const ordered = groups
+          ? groups.flatMap((group) => (foldedGroups.has(group.value) ? [] : group.rows))
+          : result.rows;
+        const from = ordered.findIndex((row) => row.id === selectionAnchor);
+        const to = ordered.findIndex((row) => row.id === id);
+        if (from >= 0 && to >= 0) {
+          for (let i = Math.min(from, to); i <= Math.max(from, to); i++) toggle(ordered[i]!.id);
+          syncSelection();
+          return;
+        }
+      }
       const from = layout.indexOf(`item:${selectionAnchor}`);
       const to = layout.indexOf(`item:${id}`);
       if (from >= 0 && to >= 0) {
@@ -2748,9 +3187,21 @@ function mountWorkspaceSurface(
     syncSelection();
   }
 
-  function refresh(): void {
+  function queueRefresh(): void {
+    if (refreshQueued || disposed) return;
+    refreshQueued = true;
+    if (refreshing) return;
+    void Promise.resolve().then(() => {
+      if (!refreshQueued || disposed || refreshing) return;
+      refresh(true);
+    });
+  }
+
+  function refresh(incremental = false): void {
     if (disposed) return;
     const scope = activeView().scope;
+    refreshQueued = false;
+    refreshing = true;
     const ticket = ++loadTicket;
     retry.hidden = true;
     if (loadedScope !== scope || !catalog) {
@@ -2758,30 +3209,56 @@ function mountWorkspaceSurface(
       catalog = undefined;
       evaluate();
     }
-    void host.load(scope).then(
-      (data) => {
+    const loading = incremental ? host.load(scope, { incremental: true }) : host.load(scope);
+    void loading
+      .then(
+        (data) => {
+          if (disposed || ticket !== loadTicket) return;
+          catalog = data;
+          renderScope();
+          if (filterCount(activeView())) renderFilters();
+          if (choosingGroupMember === 'collections' || activeView().group?.column === 'collections')
+            renderGrouping();
+          if (status.textContent === t('loadError')) showStatus('');
+          evaluate(false, incremental);
+        },
+        () => {
+          if (disposed || ticket !== loadTicket) return;
+          // A collection or group can be removed externally while its view is open.
+          if (incremental && catalog?.navigation) {
+            const available = host.scopes();
+            if (!available.some((entry) => entry.id === scope)) {
+              const parent = catalog.navigation.find((entry) => entry.id === scope)?.parent;
+              updateView({
+                scope: parent && available.some((entry) => entry.id === parent) ? parent : 'user',
+              });
+              return;
+            }
+          }
+          retry.hidden = false;
+          if (catalog || isBoard() || isReading()) showStatus(t('loadError'), true);
+          evaluate();
+        },
+      )
+      .finally(() => {
         if (disposed || ticket !== loadTicket) return;
-        catalog = data;
-        if (activeView().filters.some(({ column }) => column === 'collections')) renderFilters();
-        if (choosingGroupMember === 'collections' || activeView().group?.column === 'collections')
-          renderGrouping();
-        if (status.textContent === t('loadError')) showStatus('');
-        evaluate();
-      },
-      () => {
-        if (disposed || ticket !== loadTicket) return;
-        retry.hidden = false;
-        if (catalog || isBoard()) showStatus(t('loadError'), true);
-        evaluate();
-      },
-    );
+        refreshing = false;
+        if (refreshQueued) refresh(true);
+      });
   }
 
-  function evaluate(resetScroll = false): void {
+  function evaluate(resetScroll = false, incremental = false): void {
     const view = activeView();
+    ratingField =
+      preferences.properties.find(
+        (field) => field.type === 'rating' && view.columns.includes(`property:${field.key}`),
+      ) ?? preferences.properties.find((field) => field.type === 'rating');
+    quick.refresh();
     result = catalog
       ? queryCatalog(catalog, view, preferences.properties, options.language, searchTerm)
       : undefined;
+    if (result && quick.enabled()) result = { ...result, rows: quick.filter(result.rows) };
+    updateMetrics();
     groups =
       !isBoard(view) && result && view.group && catalog
         ? groupRows(
@@ -2800,7 +3277,7 @@ function mountWorkspaceSurface(
       t('sort'),
       view.sorts.filter(({ column }) => availableColumn(column)).length,
     );
-    updateBadge(filterTool, t('filters'), result ? view.filters.length - invalid : 0);
+    updateBadge(filterTool, t('filters'), result ? filterCount(view) - invalid : 0);
     updateBadge(groupTool, t('grouping'), groups ? 1 : 0);
     warning.hidden = !invalid && !invalidGroup;
     filterWarning.hidden = !invalid;
@@ -2808,9 +3285,79 @@ function mountWorkspaceSurface(
     groupWarning.hidden = !invalidGroup;
     groupWarningText.textContent = invalidGroup ? t('invalidGrouping') : '';
     if (result) retainSelection(result.rows);
+    library?.update(catalog, result?.rows ?? [], preferences.properties);
     if (isBoard(view)) renderBoard();
-    else if (!closeEditor) renderTable(resetScroll);
+    else if (isReading(view)) renderReading(resetScroll);
+    else if (!closeEditor) renderTable(resetScroll, incremental);
     else syncSelection();
+  }
+
+  function aggregate(rows: readonly Row[]) {
+    return summarize(rows, preferences.properties, options.language, metric);
+  }
+
+  function updateMetrics() {
+    const columns = metricColumns(
+      isBoard() ? boardCardFields(currentBoard(), preferences.properties) : visibleColumns(),
+      preferences.properties,
+    );
+    if (metric && !columns.includes(metric.column)) metric = undefined;
+    const signature = JSON.stringify(columns);
+    if (aggregateChoice.dataset.columns !== signature) {
+      aggregateChoice.dataset.columns = signature;
+      aggregateChoice.replaceChildren(option('', t('aggregate')));
+      for (const column of columns)
+        for (const op of ['mean', 'sum'] as const)
+          aggregateChoice.append(option(`${op}:${column}`, `${t(op)} · ${columnName(column)}`));
+      aggregateChoice.value = metric ? `${metric.operation}:${metric.column}` : '';
+      aggregateChoice.hidden = !columns.length;
+    }
+    stats.textContent = aggregate(result?.rows ?? []);
+    review.trigger.disabled = !result?.rows.length;
+  }
+
+  function reviewData(): ReviewData {
+    const view = activeView();
+    const rows = result?.rows ?? [];
+    const board = isBoard(view) ? currentBoard() : undefined;
+    const lane = board && boardLaneProperty(board, preferences.properties);
+    const sections =
+      board && lane
+        ? boardLanes(rows, lane, board)
+            .filter((group) => group.rows.length)
+            .map((group) => ({
+              label: `${lane.key} · ${group.value ?? t('missingGroup')}`,
+              rows: group.rows,
+            }))
+        : (groups?.map((group) => ({ label: groupLabel(group), rows: group.rows })) ?? [{ rows }]);
+    const columns: readonly Column[] = board
+      ? ['title', ...boardCardFields(board, preferences.properties)]
+      : visibleColumns();
+    return {
+      title: displayViewName(view),
+      columns,
+      properties: preferences.properties,
+      sections,
+      columnName,
+      language: options.language,
+    };
+  }
+
+  function renderReading(resetScroll: boolean) {
+    const rows = result?.rows ?? [];
+    if (!rows.some((row) => row.id === focusedReadingID)) focusedReadingID = rows[0]?.id;
+    reading.render({
+      view: activeView(),
+      rows,
+      groups,
+      folded: foldedGroups,
+      properties: preferences.properties,
+      columns: visibleColumns(),
+      resetScroll,
+      loading: !result && retry.hidden,
+      revision: cardRevision,
+    });
+    syncSelection();
   }
 
   function renderBoard(): void {
@@ -2837,7 +3384,7 @@ function mountWorkspaceSurface(
     syncSelection();
   }
 
-  function renderTable(resetScroll = false): void {
+  function renderTable(resetScroll = false, incremental = false): void {
     if (disposed) return;
     widthAnchor = undefined;
     const view = activeView();
@@ -2845,6 +3392,16 @@ function mountWorkspaceSurface(
     const oldTop = layout.indexAt(tableWrap.scrollTop);
     const distance = oldTop < 0 ? 0 : tableWrap.scrollTop - layout.offset(oldTop);
     const oldKey = entries[oldTop]?.key;
+    const oldLeft = tableWrap.scrollLeft;
+    const patch = incremental && !!tableBody && !!entries.length && !!items?.length;
+    const previous = patch ? entries : undefined;
+    const visible = patch ? new Map<string, VirtualRow>() : undefined;
+    if (visible && previous) {
+      for (const key of mounted.keys()) {
+        const entry = previous[layout.indexOf(key)];
+        if (entry) visible.set(key, entry);
+      }
+    }
     const oldActive = activeCell && layout.indexOf(activeCell.key);
     entries = flattenRows(items ?? [], groups, foldedGroups);
     layout.replace(entries);
@@ -2858,6 +3415,28 @@ function mountWorkspaceSurface(
       (!resetScroll && activeCell ? entries[layout.indexOf(activeCell.key)] : undefined) ??
       entries[resetScroll ? 0 : Math.min(Math.max(oldActive ?? 0, 0), entries.length - 1)];
     activeCell = currentColumn && currentEntry && { key: currentEntry.key, column: currentColumn };
+    if (visible && tableBody) {
+      // Preserve live controls, scroll and focus on rows unrelated to this notification.
+      for (const [key, node] of mounted) {
+        const before = visible.get(key);
+        const index = layout.indexOf(key);
+        const after = entries[index];
+        if (before?.kind === 'item' && after?.kind === 'item' && before.row === after.row) {
+          node.setAttribute('aria-rowindex', String(index + 2));
+          continue;
+        }
+        if (node.contains(doc.activeElement)) {
+          tableWrap.focus({ preventScroll: true });
+          restoreGridFocus = true;
+        }
+        node.remove();
+        mounted.delete(key);
+      }
+      tableBody.body.closest('table')?.setAttribute('aria-rowcount', String(entries.length + 1));
+      renderWindow(top < 0 ? tableWrap.scrollTop : layout.offset(top) + distance);
+      syncSelection();
+      return;
+    }
     const focus = doc.activeElement;
     if (focus === tableWrap || (focus && tableBody?.body.contains(focus))) {
       tableWrap.focus({ preventScroll: true });
@@ -3000,6 +3579,7 @@ function mountWorkspaceSurface(
       renderWindow(restoredTop < 0 ? 0 : layout.offset(restoredTop) + initialScroll.offset);
       initialScroll = undefined;
     } else {
+      if (oldLeft) tableWrap.scrollLeft = oldLeft;
       renderWindow(resetScroll ? 0 : top < 0 ? tableWrap.scrollTop : layout.offset(top) + distance);
     }
     syncSelection();
@@ -3170,7 +3750,6 @@ function mountWorkspaceSurface(
       row.remove();
       mounted.delete(key);
     }
-    const group = activeView().group;
     let next: HTMLTableRowElement = trailing;
     let added = false;
     for (let i = range.end - 1; i >= range.start; i--) {
@@ -3179,7 +3758,7 @@ function mountWorkspaceSurface(
       if (!row) {
         row =
           entry.kind === 'group'
-            ? renderGroupHeader(entry, columns.length + 2, group)
+            ? renderGroupHeader(entry, columns.length + 2)
             : renderRow(entry.row, columns);
         row.dataset.rowKey = entry.key;
         row.setAttribute('aria-rowindex', String(i + 2));
@@ -3359,6 +3938,7 @@ function mountWorkspaceSurface(
     const entry = entries[index];
     if (!entry) return;
     activeCell = { key: entry.key, column };
+    if (entry.kind === 'item') library?.activate(entry.row.id);
     tableWrap.focus({ preventScroll: true });
     restoreGridFocus = true;
     const start = layout.offset(index);
@@ -3394,7 +3974,8 @@ function mountWorkspaceSurface(
     const entry = entries[index];
     if (!entry) return false;
     if (typeof command !== 'string') {
-      if (entry.kind !== 'item' || !entry.row.writable) return false;
+      if (entry.kind !== 'item' || !entry.row.writable || !isBibliographicRow(entry.row))
+        return false;
       const property = propertyFor(current.column);
       if (property?.type !== 'rating') return false;
       rateRow(entry.row, property, command.rating);
@@ -3420,6 +4001,10 @@ function mountWorkspaceSurface(
       case 'activate':
         if (entry.kind === 'group') {
           setGroupFolded(entry, !entry.folded);
+        } else if (library && column === 'title') {
+          openRow(entry.row, false);
+        } else if (library && (column === 'notesCount' || column === 'attachmentsCount')) {
+          library.inspect(entry.row.id, column === 'notesCount' ? 'notes' : 'attachments');
         } else {
           if (!activeNode()) moveGrid(index, column, false);
           const cell = activeNode();
@@ -3579,15 +4164,8 @@ function mountWorkspaceSurface(
     return grip;
   }
 
-  function renderGroupHeader(
-    entry: Extract<VirtualRow, { kind: 'group' }>,
-    colspan: number,
-    group: Grouping | undefined,
-  ): HTMLTableRowElement {
-    const {
-      group: { value, rows },
-      folded,
-    } = entry;
+  function groupLabel({ value }: RowGroup): string {
+    const group = activeView().group;
     let label: string;
     if (value === null) label = t('missingGroup');
     else if (group?.column === 'tags')
@@ -3596,6 +4174,18 @@ function mountWorkspaceSurface(
       label = `${t(value ? 'inCollection' : 'outsideCollection')}: ${group.collection}`;
     } else if (typeof value === 'boolean') label = t(value ? 'yes' : 'no');
     else label = group && propertyFor(group.column)?.type === 'rating' ? ratingLabel(value) : value;
+    return label;
+  }
+
+  function renderGroupHeader(
+    entry: Extract<VirtualRow, { kind: 'group' }>,
+    colspan: number,
+  ): HTMLTableRowElement {
+    const {
+      group: { value, rows },
+      folded,
+    } = entry;
+    const label = groupLabel(entry.group);
     const line = element('tr', 'zb-group');
     const heading = element('td');
     heading.tabIndex = -1;
@@ -3609,7 +4199,7 @@ function mountWorkspaceSurface(
     toggle.setAttribute('aria-expanded', String(!folded));
     toggle.tabIndex = -1;
     focusKey(toggle, `group:${JSON.stringify(value)}`);
-    heading.append(toggle);
+    heading.append(toggle, element('span', 'zb-group-metrics', aggregate(rows)));
     line.append(heading);
     return line;
   }
@@ -3619,22 +4209,7 @@ function mountWorkspaceSurface(
     void host.openItem(row.id, target).catch(() => showStatus(t('openError'), true));
   }
 
-  function renderRow(row: Row, columns: readonly Column[]): HTMLTableRowElement {
-    const line = element('tr');
-    line.setAttribute('aria-selected', String(selected.has(row.id)));
-    line.title = t('openRow');
-    line.dataset.itemId = String(row.id);
-    if (selected.has(row.id)) line.dataset.selected = 'true';
-    line.addEventListener('dblclick', (event) => {
-      const target = event.target as Element | null;
-      if (
-        !target?.closest(
-          'button, input, select, label, .zb-editor, .zb-select-cell, .zb-table-tail',
-        )
-      )
-        openRow(row, row.pdf);
-    });
-    const selectCell = element('td', 'zb-select-cell');
+  function selectionCheckbox(row: Row): HTMLInputElement {
     const check = input(scopedName(t('selectItem'), row.title || t('untitled')));
     check.type = 'checkbox';
     check.tabIndex = -1;
@@ -3642,7 +4217,30 @@ function mountWorkspaceSurface(
     check.dataset.selectItem = String(row.id);
     focusKey(check, `select:${row.id}`);
     check.addEventListener('click', (event) => selectItem(row.id, check.checked, event.shiftKey));
-    selectCell.append(check);
+    return check;
+  }
+
+  function renderRow(row: Row, columns: readonly Column[]): HTMLTableRowElement {
+    const line = element('tr');
+    line.setAttribute('aria-selected', String(selected.has(row.id)));
+    line.title = t('openRow');
+    line.dataset.itemId = String(row.id);
+    if (library) {
+      line.draggable = row.writable;
+      line.toggleAttribute('data-current', library.activeID() === row.id);
+    }
+    if (selected.has(row.id)) line.dataset.selected = 'true';
+    line.addEventListener('dblclick', (event) => {
+      const target = event.target as Element | null;
+      if (
+        !target?.closest(
+          'button:not(.zb-item-title), input, select, label, .zb-editor, .zb-select-cell, .zb-table-tail, [data-column="notesCount"], [data-column="attachmentsCount"]',
+        )
+      )
+        openRow(row, row.pdf);
+    });
+    const selectCell = element('td', 'zb-select-cell');
+    selectCell.append(selectionCheckbox(row));
     line.append(selectCell);
     for (const column of columns) {
       const cell = cells.render(
@@ -4054,10 +4652,7 @@ function mountWorkspaceSurface(
   const unsubscribe = host.subscribe((kind) => {
     if (disposed) return;
     if (kind === 'settings') syncSettings();
-    else {
-      renderScope();
-      refresh();
-    }
+    else queueRefresh();
   });
   if (restored?.focus === 'search') focusSearch();
   else if (restored?.focus === 'grid') tableWrap.focus({ preventScroll: true });
@@ -4069,7 +4664,9 @@ function mountWorkspaceSurface(
     disposed = true;
     unsubscribe();
     disposeSync?.();
+    library?.dispose();
     board.dispose();
+    reading.dispose();
     popovers.dispose();
     surface.removeEventListener('keydown', captureKeys, true);
     narrowWindow?.removeEventListener('change', syncSearchMode);
@@ -4096,6 +4693,7 @@ function mountWorkspaceSurface(
       catalog,
       search: search.value,
       selected,
+      selectedID: library?.activeID(),
       selectionAnchor,
       foldedGroups,
       activeCell,

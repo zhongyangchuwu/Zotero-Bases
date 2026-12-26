@@ -1,9 +1,11 @@
 # Zotero Bases
 
-Zotero Bases 是独立的 Zotero 11 插件，把文库变成可编辑的表格。通过 **工具 → Zotero Bases** 打开主窗口标签页，也可将当前视图移到独立窗口。不需要安装 Zotero Neo。
+Zotero Bases 是独立的 Zotero 11 插件。通过 **工具 → Zotero Bases** 打开主窗口标签页，也可移到独立窗口或设为随 Zotero 启动。不需要安装 Zotero Neo。
 
-- 直接编辑五类自定义属性和 Zotero 标签，也可跨页多选后批量设置或清空。
+- 用表格、看板、摘要流或 PDF 首页画廊浏览文献。左侧管理文库和嵌套分类，右侧编辑原生字段、查看笔记和附件。无需先创建自定义属性。
+- 按标识符添加文献、拖入 PDF、批量归类或打标签，右键复制引用、移至回收站或还原条目。
 - 为不同阅读任务保存视图；每个视图记住范围、列、筛选、排序与分组。
+- 用快捷胶囊临时缩小结果，或按 `Ctrl+K` / `Cmd+K` 用拼音、英文查找集合和操作。按当前排序、分组和可见列导出 Markdown、LaTeX、CSV 或带原文献链接的 Zotero 笔记。
 - 属性值以可读文本写入 Zotero `Extra`。可选的文库同步通过 Zotero 的存储附件在设备间传递属性定义和视图，无需额外密钥。
 
 [使用指南](docs/GUIDE.md)
@@ -11,6 +13,8 @@ Zotero Bases 是独立的 Zotero 11 插件，把文库变成可编辑的表格�
 ## 下载与安装
 
 从 [GitHub Releases](https://github.com/zhongyangchuwu/Zotero-Bases/releases/latest) 下载 `zotero-bases.xpi`（不是源码压缩包）。在 Zotero 打开 **工具 → 插件**，从齿轮菜单选择从文件安装并打开该文件。
+
+要试用 Beta 或 RC，从同一仓库的预发布页面安装对应版本的 `.xpi`。Beta 通道也会收到正式版，但继续接收后续预发布；要切回正式通道，手动安装正式 Release 的 `zotero-bases.xpi`，不要选 `-beta-channel.xpi`。
 
 如果仍在使用 Zotero 10，请下载 [Bases 0.5.0](https://github.com/zhongyangchuwu/Zotero-Bases/releases/tag/v0.5.0)。
 
@@ -23,6 +27,17 @@ npm ci --ignore-scripts
 npm run verify
 ```
 
-构建生成的 `zotero-bases.xpi` 也可按上述方式安装。
+从文件安装 `build/zotero-bases.xpi`。仓库根目录下的同名文件内容相同。
+
+Linux 真机验收需要 Bubblewrap、Xvfb 和 Zotero 11。设置 `ZOTERO_DIR` 指向含 `zotero` 可执行文件的目录（默认为 `build/host/app`）。若 Xvfb 不在 `/usr/bin`，用 `XVFB_ROOT` 指定包含 `usr/bin/Xvfb` 和依赖的目录。以下命令在不联网的隔离临时文库中运行：
+
+```sh
+npm run audit:native
+npm run audit:phase2
+```
+
+打开 `build/ui-audit-native-parity/index.html` 查看原生文库验收记录，或打开 `build/ui-audit-phase2/index.html` 查看摘要流、画廊、筛选与导出验收记录。后者会重新启动 Zotero，验证同一 Profile 中的缩略图缓存。
+
+联调 Zotero Neo 1.0.0 离线版时运行 `npm run audit:dual`。需要 `pdftotext`、`../Zotero-Neo-reader/build/zotero-neo-1.0.0-full.xpi` 和 `../figure-lab/Vault/dev` 中的原版 paper-06、paper-04。可用 `NEO_XPI` 和 `WORKBENCH_VAULT` 指定其他路径。每次都从空文库开始，截图和实测记录见 `build/ui-audit-dual-plugin/index.html`。
 
 [AGPL-3.0](LICENSE)

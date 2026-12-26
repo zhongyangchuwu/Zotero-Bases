@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - name: Verify protected release tag
+        id: version
+        env:
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != zhongyangchuwu/Zotero-Bases || "$PROTECTED" != true ]]; then
+            echo '::error::Publish from a protected v* tag in zhongyangchuwu/Zotero-Bases.'
+            exit 1
+          fi
+          version=$(node --input-type=module -e '
+            import pkg from "./package.json" with { type: "json" };
+            import { releaseTargets } from "./tools/release-metadata.mjs";
+            releaseTargets(pkg.version);
+            console.log(pkg.version);
+          ')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag must match package.json: v$version."
+            exit 1
+          fi
+          main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [[ "$(git rev-parse HEAD)" != "$main" ]]; then
+            echo '::error::Tag the current main commit.'
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            build/zotero-bases*.xpi
+            build/updates*.json
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    concurrency:
+      group: zotero-bases-release
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Publish Release and advance the Beta feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          order() {
+            node --input-type=module -e '
+              import { compareReleaseVersions } from "./tools/release-metadata.mjs";
+              console.log(compareReleaseVersions(process.argv[1], process.argv[2]));
+            ' "$1" "$2"
+          }
+
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          assets=("release/zotero-bases-$VERSION.xpi" release/SHA256SUMS.txt release/updates-beta.json)
+          stable=false
+          flags=(--prerelease --latest=false)
+          if [[ -f release/updates.json ]]; then
+            stable=true
+            flags=(--latest)
+            assets+=(release/updates.json release/zotero-bases.xpi "release/zotero-bases-$VERSION-beta-channel.xpi")
+          fi
+          latest=$(gh release view --json tagName --jq .tagName)
+          against_stable=$(order "$VERSION" "${latest#v}")
+          if (( against_stable < 0 )); then
+            echo "::error::The release is older than Stable $latest."
+            exit 1
+          fi
+
+          feeds="$RUNNER_TEMP/update-feeds"
+          remote=$(git ls-remote --heads origin refs/heads/update-feeds)
+          advance_beta=true
+          if [[ -n "$remote" ]]; then
+            git fetch --no-tags origin refs/heads/update-feeds
+            git worktree add --detach "$feeds" FETCH_HEAD
+            previous=$(jq -er '.addons[].updates[0].version' "$feeds/updates-beta.json")
+            against_beta=$(order "$VERSION" "$previous")
+            if (( against_beta < 0 )); then
+              echo "Keeping the newer Beta feed ($previous)."
+              advance_beta=false
+            elif (( against_beta == 0 )); then
+              cmp "$feeds/updates-beta.json" release/updates-beta.json
+              advance_beta=false
+            fi
+          else
+            git worktree add --orphan -b update-feeds "$feeds"
+          fi
+
+          tag="$GITHUB_REF_NAME"
+          if existing=$(gh release view "$tag" --json isDraft,isPrerelease); then
+            # A retry after a feed push failure may reuse a published, unchanged release.
+            jq -e --argjson stable "$stable" '.isDraft == false and .isPrerelease == ($stable | not)' <<< "$existing"
+            published=$(mktemp -d)
+            for asset in "${assets[@]}"; do
+              gh release download "$tag" --pattern "${asset##*/}" --dir "$published"
+              cmp "$asset" "$published/${asset##*/}"
+            done
+          else
+            gh release create "$tag" "${assets[@]}" --verify-tag --generate-notes "${flags[@]}"
+          fi
+
+          # No client feed is pointed at a Release before its assets are available.
+          if [[ "$advance_beta" == true ]]; then
+            cp release/updates-beta.json "$feeds/updates-beta.json"
+            git -C "$feeds" add updates-beta.json
+            git -C "$feeds" -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Publish Beta update feed for $tag"
+            git -C "$feeds" push origin HEAD:refs/heads/update-feeds
+          fi

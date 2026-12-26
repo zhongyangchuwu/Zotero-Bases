@@ -22,6 +22,7 @@ const captions = {
   modern: ['Modern', '现代'],
   customCSS: ['Custom CSS', '自定义 CSS'],
   openMode: ['Default open mode', '默认打开方式'],
+  openOnStartup: ['Open Zotero Bases when Zotero starts', '启动 Zotero 时自动打开 Zotero Bases'],
   tab: ['Zotero tab', 'Zotero 标签页'],
   window: ['Separate window', '独立窗口'],
   density: ['Default density for new views', '新建视图默认密度'],
@@ -57,6 +58,7 @@ const css = `
 .zb-preferences .zb-preference-field,
 .zb-preferences .zb-sync-location > label { display: grid; gap: 0.25rem; margin-block: 0.55rem; }
 .zb-preferences .zb-preference-field > menulist { justify-self: start; max-width: 100%; }
+.zb-preferences .zb-preference-toggle { display: flex; align-items: center; gap: 0.4em; margin-block: 0.65rem; }
 .zb-preferences textarea { box-sizing: border-box; width: 100%; min-height: 6em; resize: vertical; font-family: monospace; }
 .zb-preferences .zb-preference-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; }
 .zb-preferences .zb-preference-actions > label { margin-block: 0; }
@@ -214,6 +216,18 @@ export function mountPreferences(
     ['tab', 'tab'],
     ['window', 'window'],
   ]);
+  const startupLabel = node('label');
+  startupLabel.className = 'zb-preference-toggle';
+  const startup = node('input');
+  startup.type = 'checkbox';
+  startup.name = 'openOnStartup';
+  startup.addEventListener('change', () => store.set('openOnStartup', startup.checked));
+  updateControls.push((value) => {
+    startup.checked = value.openOnStartup;
+  });
+  startupLabel.append(startup);
+  label(startupLabel, 'openOnStartup');
+  defaults.append(startupLabel);
   dropdown(defaults, 'defaultDensity', 'density', [
     ['compact', 'compact'],
     ['comfortable', 'comfortable'],

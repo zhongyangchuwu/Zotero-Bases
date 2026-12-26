@@ -24,6 +24,8 @@ describe('global preferences', () => {
     expect(store.read()).toEqual({
       appearance: 'classic',
       customCSS: '',
+      openOnStartup: false,
+      shell: {},
       openMode: 'tab',
       defaultDensity: 'compact',
       authorFormat: 'etAl',
@@ -34,6 +36,25 @@ describe('global preferences', () => {
     store.set('openMode', 'window');
     expect(createGlobalPreferenceStore(prefs).read().openMode).toBe('window');
     for (const [name, value] of legacy) expect(values.get(name)).toBe(value);
+  });
+
+  it('only opts into startup explicitly and retains local panel choices across preference edits', () => {
+    const { prefs, values } = preferences();
+    values.set(
+      key,
+      JSON.stringify({ openOnStartup: 'true', shell: { leftOpen: false, rightWidth: 'bad' } }),
+    );
+    const store = createGlobalPreferenceStore(prefs);
+    expect(store.read()).toMatchObject({ openOnStartup: false, shell: { leftOpen: false } });
+    expect(store.read().shell.rightWidth).toBeUndefined();
+    store.set('shell', { leftOpen: false, rightOpen: true, leftWidth: 240, rightWidth: 360 });
+    store.set('openOnStartup', true);
+    store.set('openMode', 'window');
+    expect(createGlobalPreferenceStore(prefs).read()).toMatchObject({
+      openOnStartup: true,
+      openMode: 'window',
+      shell: { leftOpen: false, rightOpen: true, leftWidth: 240, rightWidth: 360 },
+    });
   });
 
   it('ignores retired shortcuts without rewriting stored preferences and reads live fields', () => {

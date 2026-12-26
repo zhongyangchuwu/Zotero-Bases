@@ -591,3 +591,107 @@ describe('Zotero Bases configuration', () => {
     ).toBeUndefined();
   });
 });
+
+describe('reading layouts and grouped filters', () => {
+  it('round-trips optional fields through local preferences and portable snapshots', () => {
+    const { prefs, raw } = preferences();
+    const config = createConfig(prefs, () => 'user', validateProperty, {
+      initializeDefault: false,
+    });
+    const recent = { column: 'added', operator: 'withinDays', value: '30' } as const;
+    const stale = { column: 'property:Removed', operator: 'equals', value: 'old' } as const;
+    const views: View[] = [
+      {
+        ...secondView,
+        layout: 'digest',
+        filterLogic: 'or',
+        filterGroups: [
+          { logic: 'and', filters: [recent, stale] },
+          { logic: 'or', filters: [] },
+        ],
+        quickFilters: [recent, stale],
+        hideAbstracts: false,
+        gallerySize: 'S',
+      },
+      { ...secondView, id: 'gallery', layout: 'gallery', gallerySize: 'M', hideAbstracts: true },
+      {
+        ...secondView,
+        id: 'large',
+        layout: 'gallery',
+        gallerySize: 'L',
+        filterLogic: 'and',
+        filterGroups: [],
+        quickFilters: [],
+      },
+      { ...secondView, id: 'legacy' },
+    ];
+    config.writeViews({ views, active: 'gallery' });
+    expect(JSON.parse(raw.get(VIEWS_PREF)!)).toEqual({ views, active: 'gallery' });
+    expect(config.settings().views).toEqual(views);
+    const snapshot = decodeSyncSnapshot({ schema: [], views }, validateProperty);
+    expect(snapshot).toEqual({ schema: [], views });
+    const target = createConfig(preferences().prefs, () => 'user', validateProperty, {
+      initializeDefault: false,
+    });
+    target.applySync(snapshot!);
+    expect(target.settings().views).toEqual(views);
+  });
+
+  it('rejects malformed new shapes in portable snapshots and retains the local view', () => {
+    const { prefs, raw } = preferences();
+    const config = createConfig(prefs, () => 'user', validateProperty, {
+      initializeDefault: false,
+    });
+    const invalid = [
+      { filterLogic: null },
+      { filterLogic: 'xor' },
+      { filterGroups: null },
+      { filterGroups: {} },
+      { filterGroups: [null] },
+      { filterGroups: [{ logic: 'xor', filters: [] }] },
+      { filterGroups: [{ logic: 'and', filters: null }] },
+      {
+        filterGroups: [
+          { logic: 'and', filters: [{ column: 'title', operator: 'unknown', value: '' }] },
+        ],
+      },
+      { quickFilters: null },
+      { quickFilters: {} },
+      { quickFilters: [{ column: 'title', operator: 'withinDays', value: 30 }] },
+      { gallerySize: null },
+      { gallerySize: 'XL' },
+      { hideAbstracts: null },
+      { hideAbstracts: 'false' },
+      { layout: 'cards' },
+    ];
+    for (const bad of invalid) {
+      const saved = { ...secondView, ...bad };
+      raw.set(VIEWS_PREF, JSON.stringify({ views: [saved], active: saved.id }));
+      const restored = config.settings().views[0]!;
+      expect(restored.id).toBe(secondView.id);
+      expect(restored.filters).toEqual(secondView.filters);
+      expect(decodeSyncSnapshot({ schema: [], views: [saved] }, validateProperty)).toBeUndefined();
+    }
+  });
+
+  it('preserves stale property rules while dropping unknown native columns in groups and pins', () => {
+    const { prefs, raw } = preferences();
+    const config = createConfig(prefs, () => 'user', validateProperty, {
+      initializeDefault: false,
+    });
+    const gone = { column: 'property:Removed', operator: 'withinDays', value: '7' };
+    const unknown = { column: 'unknownNative', operator: 'has', value: '' };
+    const saved = {
+      ...secondView,
+      filterGroups: [{ logic: 'or', filters: [unknown, gone] }],
+      quickFilters: [unknown, gone],
+    };
+    raw.set(VIEWS_PREF, JSON.stringify({ views: [saved], active: saved.id }));
+    const restored = config.settings().views[0]!;
+    expect(restored.filterGroups).toEqual([{ logic: 'or', filters: [gone] }]);
+    expect(restored.quickFilters).toEqual([gone]);
+    expect(decodeSyncSnapshot({ schema: [], views: [saved] }, validateProperty)?.views[0]).toEqual(
+      restored,
+    );
+  });
+});

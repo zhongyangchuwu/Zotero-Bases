@@ -52,6 +52,8 @@ export const workspaceCSS = String.raw`
     --zb-light-muted: #b7b8c4;
     --zb-light-border: #4b4d59;
     --zb-light-accent: #9abdff;
+    --zb-accent: color-mix(in srgb, var(--zb-native-accent, var(--zb-light-accent)) 55%, var(--zb-text));
+    --zb-muted: color-mix(in srgb, var(--zb-native-muted, var(--zb-light-muted)) 78%, var(--zb-text));
     --zb-light-selected: #283956;
     --zb-light-warning: #3c3113;
     --zb-light-warning-text: #ffe4a3;

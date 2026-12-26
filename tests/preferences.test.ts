@@ -125,6 +125,9 @@ describe('preferences pane', () => {
       );
       commandMenuItem(appearance, 'terminal');
       commandMenuItem(dropdown(root, 'openMode'), 'window');
+      const startup = root.querySelector<HTMLInputElement>('input[name="openOnStartup"]')!;
+      expect(startup.checked).toBe(false);
+      startup.click();
       commandMenuItem(dropdown(root, 'defaultDensity'), 'wrap');
       commandMenuItem(dropdown(root, 'authorFormat'), 'singleLine');
       expect(
@@ -133,6 +136,7 @@ describe('preferences pane', () => {
       expect(store.read()).toMatchObject({
         appearance: 'terminal',
         openMode: 'window',
+        openOnStartup: true,
         defaultDensity: 'wrap',
         authorFormat: 'singleLine',
       });
@@ -153,6 +157,8 @@ describe('preferences pane', () => {
       expect(appearance.querySelector('menuitem[selected]')?.getAttribute('label')).toBe('终端');
       expect(root.querySelector('.zb-preferences')?.getAttribute('lang')).toBe('zh-CN');
       expect(root.textContent).toContain('开启文库同步');
+      expect(startup.parentElement?.textContent).toBe('启动 Zotero 时自动打开 Zotero Bases');
+      expect(startup.checked).toBe(true);
       expect(root.textContent).toContain('自定义 CSS');
       expect(root.querySelector('textarea')).toBe(editor);
       expect(document.activeElement).toBe(editor);

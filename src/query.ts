@@ -32,7 +32,14 @@ export interface QueryResult {
   readonly invalid: readonly number[];
 }
 
-const DATE_OPERATORS: readonly Operator[] = ['equals', 'before', 'after', 'has', 'missing'];
+const DATE_OPERATORS: readonly Operator[] = [
+  'equals',
+  'before',
+  'after',
+  'withinDays',
+  'has',
+  'missing',
+];
 const OPERATORS: Readonly<Record<Kind, readonly Operator[]>> = {
   text: ['contains', 'equals', 'has', 'missing'],
   number: ['equals', 'gte', 'lte', 'has', 'missing'],
@@ -173,6 +180,21 @@ export function dateMonth(value: string): string | undefined {
   return normalizeDate(value, 'month');
 }
 
+/** Use local calendar days for absolute instants and preserve date-only/multipart days. */
+function localDateDay(value: string): string | undefined {
+  const day = dateDay(value);
+  if (!day) return undefined;
+  const time = DATE_TIME.exec(value.trim().slice(10));
+  if (!time) return day;
+  const instant = normalizeDate(value, 'instant');
+  const date = new Date(instant!);
+  return Number.isFinite(date.getTime()) ? localDay(date) : undefined;
+}
+
+function localDay(date: Date): string {
+  return `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function compileFilter(
   { operator, value }: Filter,
   info: ColumnInfo,
@@ -194,6 +216,22 @@ function compileFilter(
     case 'date':
     case 'native-date': {
       const custom = info.kind === 'date';
+      if (operator === 'withinDays') {
+        if (!/^[1-9]\d*$/.test(value)) return undefined;
+        const days = Number(value);
+        if (!Number.isSafeInteger(days)) return undefined;
+        const now = new Date();
+        const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        start.setDate(start.getDate() - days + 1);
+        if (!Number.isFinite(start.getTime()) || start.getFullYear() < 1) return undefined;
+        const first = localDay(start);
+        const last = localDay(now);
+        return (actual) => {
+          if (typeof actual !== 'string') return false;
+          const day = custom ? (isISODate(actual) ? actual : undefined) : localDateDay(actual);
+          return day !== undefined && day >= first && day <= last;
+        };
+      }
       if (custom ? !isISODate(value) : dateDay(value) !== value) return undefined;
       return (actual) => {
         if (typeof actual !== 'string') return false;
@@ -327,6 +365,11 @@ function compileSearch(
   const searchable = new Set<Column>();
   for (const { key, search } of NATIVE_COLUMN_DEFINITIONS) if (search) searchable.add(key);
   const visible = view.layout === 'board' ? boardCardFields(view.board, properties) : view.columns;
+  if (view.layout === 'digest' || view.layout === 'gallery') {
+    searchable.add('title');
+    searchable.add('creators');
+    searchable.add('source');
+  }
   for (const column of visible) searchable.add(column);
   const sources: ValueSource[] = [];
   for (const column of searchable) {
@@ -364,6 +407,8 @@ function compileSearch(
   return (row) => {
     matched.fill(false);
     remaining = terms.length;
+    if (view.layout === 'digest' && row.abstract) matchText(row.abstract);
+    if (!remaining) return true;
     for (const source of sources) {
       matchValue(valueIn(row, source));
       if (!remaining) return true;
@@ -380,19 +425,40 @@ export function queryCatalog(
   search = '',
 ): QueryResult {
   const invalid: number[] = [];
-  const checks: ((row: Row) => boolean)[] = [];
-  for (const [index, filter] of view.filters.entries()) {
-    const info = columnInfo(filter.column, properties);
-    const matches = info && compileFilter(filter, info, catalog, locale);
-    if (info && matches) checks.push((row) => matches(valueIn(row, info.source)));
-    else invalid.push(index);
+  type Check = (row: Row) => boolean;
+  let index = 0;
+  const compile = (filters: readonly Filter[]): Check[] => {
+    const checks: Check[] = [];
+    for (const filter of filters) {
+      const info = columnInfo(filter.column, properties);
+      const matches = info && compileFilter(filter, info, catalog, locale);
+      if (info && matches) checks.push((row) => matches(valueIn(row, info.source)));
+      else invalid.push(index);
+      index++;
+    }
+    return checks;
+  };
+  const checks = compile(view.filters);
+  for (const group of view.filterGroups ?? []) {
+    const members = compile(group.filters);
+    if (members.length) {
+      checks.push(
+        group.logic === 'or'
+          ? (row) => members.some((check) => check(row))
+          : (row) => members.every((check) => check(row)),
+      );
+    }
   }
 
   const matchesSearch = compileSearch(search, view, properties, locale);
   const rows =
     checks.length || matchesSearch
       ? catalog.rows.filter(
-          (row) => checks.every((check) => check(row)) && (!matchesSearch || matchesSearch(row)),
+          (row) =>
+            (view.filterLogic === 'or'
+              ? !checks.length || checks.some((check) => check(row))
+              : checks.every((check) => check(row))) &&
+            (!matchesSearch || matchesSearch(row)),
         )
       : catalog.rows;
   if (rows.length < 2 || !view.sorts.length) return { rows, invalid };

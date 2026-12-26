@@ -1,5 +1,6 @@
 import { createBoardFieldRenderer, type CellActions } from './cell-renderers';
 import {
+  isBibliographicRow,
   isNativeColumn,
   type Column,
   type Property,
@@ -103,6 +104,7 @@ export function createBoardCards(document: Document, options: BoardCardOptions) 
     for (const column of fields) {
       if (column === 'title' || column === 'creators' || column === 'year') continue;
       const native = isNativeColumn(column);
+      if (!native && !isBibliographicRow(row)) continue;
       const key = native ? undefined : column.slice('property:'.length);
       const property =
         key === undefined ? undefined : properties.find((field) => field.key === key);

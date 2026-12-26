@@ -3,26 +3,39 @@ import type { Prefs } from './config';
 import { NATIVE_COLUMN_DEFINITIONS } from './contracts';
 import type {
   AttachmentKind,
+  CollectionChange,
   Catalog,
   NativeColumn,
   Property,
   PropertyValue,
-  Row,
-  Scope,
   WorkspaceHost,
 } from './contracts';
 import { isReservedPropertyKey, readProperty, validateProperty, writeProperty } from './extra';
 import { createGlobalPreferenceStore, resolveLanguage } from './global-preferences';
+import { createInspectorHost } from './inspector-native';
+import { createLifecycleHost } from './lifecycle-native';
+import { createNeoBridge } from './neo';
+import { STAR_TAG } from './reading-metrics';
+import {
+  filesWritable,
+  LibraryIndex,
+  libraryNavigation,
+  libraryScopeID,
+  libraryTopology,
+  libraryWritable,
+} from './library-index';
+import type { AttachmentRead, LibraryRow, LibraryTopology, MainAttachment } from './library-index';
 import { isBasesSyncCarrier } from './sync-marker';
 
 export type { Prefs } from './config';
 
-interface NativeLibrary {
+export interface NativeLibrary {
   readonly libraryID: number;
   readonly libraryType: string;
   readonly libraryTypeID: number;
   readonly name: string;
   readonly editable: boolean;
+  readonly filesEditable?: boolean;
   readonly archived: boolean;
 }
 
@@ -30,48 +43,53 @@ interface NativeTag {
   readonly tag: string;
 }
 
-type ItemData = 'itemData' | 'creators' | 'tags' | 'childItems' | 'collections';
+type ItemData = 'itemData' | 'creators' | 'tags' | 'childItems' | 'collections' | 'relations';
 
-interface NativeItem {
+export interface NativeItem {
   readonly id: number;
   readonly key?: string;
+  readonly relatedItems: readonly string[];
   readonly libraryID: number;
   readonly itemTypeID: number;
   readonly parentID: number | false | null;
   readonly isFeedItem: boolean;
   readonly deleted: boolean;
+  readonly inPublications?: boolean;
   readonly dateAdded: string;
   readonly dateModified: string;
   readonly attachmentLastRead: number | null | undefined;
   isRegularItem(): boolean;
   isEditable(): boolean;
+  isNote(): boolean;
+  isAttachment(): boolean;
+  isEmbeddedImageAttachment(): boolean;
   isPDFAttachment(): boolean;
   isEPUBAttachment(): boolean;
   isSnapshotAttachment(): boolean;
   isFileAttachment(): boolean;
   getField(field: string | number, unformatted?: boolean): string;
   setField(field: 'extra', value: string): void;
+  getDisplayTitle(): string;
   getCreators(): readonly { firstName: string; lastName: string; fieldMode: number }[];
   getTags(): readonly NativeTag[];
   addTag(tag: string): void;
   removeTag(tag: string): void;
-  getCollections(includeTrashed: false): readonly number[];
-  getNotes(includeTrashed: false): readonly number[];
+  getCollections(includeTrashed: boolean): readonly number[];
+  setCollections(ids: readonly number[]): void;
+  getNotes(includeTrashed: boolean): readonly number[];
   getAttachments(includeTrashed?: boolean): readonly number[];
   getItemLastRead(): number | null;
   getBestAttachment(): Promise<NativeItem | false>;
-  saveTx(): Promise<unknown>;
+  saveTx(options?: { readonly skipDateModifiedUpdate: boolean }): Promise<unknown>;
 }
 
-interface NativeCollection {
+export interface NativeCollection {
   readonly id: number;
   readonly libraryID: number;
   readonly key: string;
   readonly parentID: number | false | null;
   readonly deleted: boolean;
   readonly name: string;
-  loadDataType(type: 'childItems'): Promise<void>;
-  getChildItems(asIDs: false, includeTrashed: false): readonly NativeItem[];
 }
 
 export interface ZoteroData {
@@ -83,6 +101,8 @@ export interface ZoteroData {
   readonly Items: {
     getAll(libraryID: number, onlyTopLevel: true, includeDeleted: false): Promise<NativeItem[]>;
     getAsync(id: number): Promise<NativeItem | false | undefined>;
+    getDeleted(libraryID: number): Promise<NativeItem[]>;
+    getIDFromLibraryAndKey(libraryID: number, key: string): number | false;
     getAsync(ids: readonly number[]): Promise<NativeItem[]>;
     loadDataTypes(items: readonly NativeItem[], types: readonly ItemData[]): Promise<void>;
   };
@@ -124,26 +144,83 @@ export interface ZoteroData {
 export interface LibraryOwner {
   readonly ZoteroPane: {
     getSelectedCollections(): readonly NativeCollection[];
+    getCollectionTreeRows?(): readonly { isTrash(): boolean; isUnfiled(): boolean }[];
     getSelectedLibraryIDs(): readonly number[];
     selectItem(id: number): Promise<unknown>;
     viewAttachment(id: number): Promise<unknown>;
   };
 }
 
-// Zotero caches native Item objects. Serialize read-modify-save across tab and popout hosts.
-const pendingWrites = new WeakMap<ZoteroData, Promise<unknown>>();
+export interface NativeContext {
+  readonly zotero: ZoteroData;
+  readonly owner: LibraryOwner;
+  readonly noteOpened?: (instance: unknown) => void;
+  relatedNotes?(sourceID: number): ReadonlySet<number> | undefined;
+  enqueue<T>(operation: () => Promise<T> | T): Promise<T>;
+  requireItem(id: number, includeDeleted?: boolean): Promise<NativeItem>;
+  writable(item: NativeItem): boolean;
+}
+
+interface MutableCollection extends NativeCollection {
+  name: string;
+  deleted: boolean;
+  isEditable(): boolean;
+  saveTx(options?: { deleteItems: boolean }): Promise<unknown>;
+}
+
+type CollectionConstructor = new (options: {
+  name: string;
+  libraryID: number;
+  parentID?: number;
+}) => MutableCollection;
+
+interface Invalidation {
+  readonly items: Set<number>;
+  readonly tagColors: Set<number>;
+  topology: boolean;
+  tags: boolean;
+  full: boolean;
+}
+
+function invalidation(): Invalidation {
+  return { items: new Set(), tagColors: new Set(), topology: false, tags: false, full: false };
+}
+
+function itemID(value: string | number): number | undefined {
+  const id = Number(value);
+  if (Number.isSafeInteger(id) && id > 0) return id;
+  return undefined;
+}
+
+type CatalogCache = {
+  readonly index: LibraryIndex;
+  readonly colors: Map<number, ReadonlyMap<string, string>>;
+  readonly available: ReadonlyMap<number, NativeLibrary>;
+  tags: ReadonlySet<string>;
+};
+
+const NO_IDS: ReadonlySet<number> = new Set();
+
+// Catalog snapshots and mutations share Zotero's mutable item cache across workspaces.
+const pendingOperations = new WeakMap<ZoteroData, Promise<unknown>>();
 const batchNotifications = new WeakMap<ZoteroData, Set<() => void>>();
 
 function accessible(library: NativeLibrary | false): library is NativeLibrary {
   return !!library && (library.libraryType === 'user' || library.libraryType === 'group');
 }
 
-function scopeID(library: NativeLibrary): string {
-  return library.libraryType === 'user' ? 'user' : `group:${library.libraryTypeID}`;
+function ordinaryShape(item: NativeItem, includeDeleted = false): boolean {
+  return (includeDeleted || !item.deleted) && !item.isFeedItem && item.isRegularItem();
 }
 
-function ordinaryShape(item: NativeItem): boolean {
-  return !item.deleted && !item.isFeedItem && item.isRegularItem();
+function rowShape(item: NativeItem): boolean {
+  return (
+    !item.isFeedItem &&
+    (!item.parentID || item.deleted) &&
+    (item.isRegularItem() ||
+      item.isNote() ||
+      (item.isAttachment() && !item.isEmbeddedImageAttachment()))
+  );
 }
 
 function ordinary(item: NativeItem): boolean {
@@ -151,7 +228,7 @@ function ordinary(item: NativeItem): boolean {
 }
 
 type BibliographicBinding = {
-  readonly key: NativeColumn;
+  readonly key: Exclude<NativeColumn, 'collections' | 'tags' | 'pdf'>;
   readonly id: number | false;
   readonly unformatted: boolean;
 };
@@ -161,15 +238,16 @@ type ItemTypeBinding = {
   readonly itemType: string;
   readonly bibliography: readonly BibliographicBinding[];
   readonly publication: number | false;
+  readonly abstract: number | false;
 };
 
-type AttachmentRead = {
-  readonly item: NativeItem;
-  readonly lastRead: NativeItem['attachmentLastRead'];
-};
-
-type MainAttachment = { readonly item: NativeItem; readonly kind: AttachmentKind };
-
+const ROW_DATA = [
+  'itemData',
+  'creators',
+  'tags',
+  'childItems',
+  'collections',
+] as const satisfies readonly ItemData[];
 function attachmentKind(item: NativeItem): AttachmentKind | undefined {
   if (!item.isFileAttachment()) return undefined;
   if (item.isPDFAttachment()) return 'pdf';
@@ -228,7 +306,7 @@ function bindFields(zotero: ZoteroData, itemTypeID: number): ItemTypeBinding {
   const fields = zotero.ItemFields;
   const bibliography: BibliographicBinding[] = [];
   for (const { key, field, baseMapped, valueType } of NATIVE_COLUMN_DEFINITIONS) {
-    if (!field) continue;
+    if (!field || key === 'collections' || key === 'tags' || key === 'pdf') continue;
     bibliography.push({
       key,
       id: fieldForType(fields, itemTypeID, field, baseMapped),
@@ -241,12 +319,13 @@ function bindFields(zotero: ZoteroData, itemTypeID: number): ItemTypeBinding {
     itemType: zotero.ItemTypes.getName(itemTypeID),
     bibliography,
     publication: fieldForType(fields, itemTypeID, 'publicationTitle', true),
+    abstract: fieldForType(fields, itemTypeID, 'abstractNote'),
   };
 }
 
 function readLastRead(item: NativeItem): string {
-  const seconds = item.getItemLastRead();
-  if (seconds === null) return '';
+  const seconds = item.isAttachment() ? item.attachmentLastRead : item.getItemLastRead();
+  if (seconds == null) return '';
   const date = new Date(seconds * 1_000);
   return Number.isFinite(date.getTime()) ? date.toISOString() : '';
 }
@@ -334,6 +413,7 @@ export function createWorkspaceHost(
   prefs: Prefs,
   owner: LibraryOwner,
   hostLocale = 'en',
+  noteOpened?: (instance: unknown) => void,
 ): WorkspaceHost {
   const pane = owner.ZoteroPane;
   const libraries = () => zotero.Libraries.getAll().filter(accessible);
@@ -346,25 +426,36 @@ export function createWorkspaceHost(
     if (!accessible(library)) return 'user';
     const selected = pane.getSelectedCollections();
     const collection = selected.length === 1 ? selected[0] : undefined;
-    const root = scopeID(library);
+    const root = libraryScopeID(library);
+    const rows = pane.getCollectionTreeRows?.();
+    const selectedRow = rows?.length === 1 ? rows[0] : undefined;
+    if (selectedRow?.isTrash()) return `${root}/@trash`;
+    if (selectedRow?.isUnfiled()) return `${root}/@unfiled`;
     return collection && !collection.deleted && collection.libraryID === id
       ? `${root}/${collection.key}`
       : root;
   };
 
   const { validate, suggestPropertyKey } = createPropertyValidation(zotero);
-  const { language, defaultDensity: density } = createGlobalPreferenceStore(prefs).read();
+  const globals = createGlobalPreferenceStore(prefs);
+  const { language, defaultDensity: density } = globals.read();
   const config = createConfig(prefs, initialScope, validate, {
     language: resolveLanguage(language, hostLocale),
     density,
   });
-  let loadVersion = 0;
-  let attachmentReads: ReadonlyMap<number, AttachmentRead> | undefined;
-  let visibleAttachments: ReadonlyMap<number, MainAttachment | null> | undefined;
+  const chinese = () => resolveLanguage(globals.read().language, hostLocale) === 'zh-CN';
+  let cached: CatalogCache | undefined;
+  let pending = invalidation();
+  let lastScope: string | undefined;
+  let cacheEpoch = 0;
+  let subscriptions = 0;
+
+  const readTopology = (available: readonly NativeLibrary[]) =>
+    libraryTopology(available, (id) => zotero.Collections.getByLibrary(id, true, false));
 
   function enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
-    const run = (pendingWrites.get(zotero) ?? Promise.resolve()).then(operation);
-    pendingWrites.set(
+    const run = (pendingOperations.get(zotero) ?? Promise.resolve()).then(operation);
+    pendingOperations.set(
       zotero,
       run.catch(() => undefined),
     );
@@ -373,81 +464,102 @@ export function createWorkspaceHost(
 
   function writable(item: NativeItem): boolean {
     const library = zotero.Libraries.get(item.libraryID);
-    return accessible(library) && library.editable && !library.archived && item.isEditable();
+    return accessible(library) && libraryWritable(library) && item.isEditable();
   }
 
-  async function requireItem(id: number): Promise<NativeItem> {
+  async function requireItem(id: number, includeDeleted = false): Promise<NativeItem> {
     const item = await zotero.Items.getAsync(id);
-    if (!item || !ordinaryShape(item) || !accessible(zotero.Libraries.get(item.libraryID))) {
+    if (
+      !item ||
+      !ordinaryShape(item, includeDeleted) ||
+      !accessible(zotero.Libraries.get(item.libraryID))
+    ) {
       throw new Error('Item is no longer available');
     }
     await zotero.Items.loadDataTypes([item], ['itemData']);
-    if (!ordinary(item)) throw new Error('Item is no longer available');
+    if (!ordinaryShape(item, includeDeleted) || isBasesSyncCarrier(item.getField('extra'))) {
+      throw new Error('Item is no longer available');
+    }
     return item;
   }
 
-  async function itemsFor(
-    scope: string,
-    available: readonly NativeLibrary[],
-  ): Promise<NativeItem[]> {
-    if (scope === 'all') {
-      const items = await Promise.all(
-        available.map(({ libraryID }) => zotero.Items.getAll(libraryID, true, false)),
-      );
-      return items.flat().filter(ordinaryShape);
+  async function requireRowItem(id: number, includeDeleted = false): Promise<NativeItem> {
+    const item = await zotero.Items.getAsync(id);
+    if (
+      !item ||
+      !rowShape(item) ||
+      (!includeDeleted && item.deleted) ||
+      !accessible(zotero.Libraries.get(item.libraryID))
+    ) {
+      throw new Error('Item is no longer available');
     }
-    const separator = scope.indexOf('/');
-    const base = separator === -1 ? scope : scope.slice(0, separator);
-    const library = available.find((candidate) => scopeID(candidate) === base);
-    if (!library) throw new Error('Library is no longer available');
-    if (separator === -1)
-      return (await zotero.Items.getAll(library.libraryID, true, false)).filter(ordinaryShape);
-    const key = scope.slice(separator + 1);
-    const collection = await zotero.Collections.getByLibraryAndKeyAsync(library.libraryID, key);
-    if (!collection || collection.deleted) throw new Error('Collection is no longer available');
-    await collection.loadDataType('childItems');
-    return collection.getChildItems(false, false).filter(ordinaryShape);
+    if (item.isRegularItem()) {
+      await zotero.Items.loadDataTypes([item], ['itemData']);
+      if (isBasesSyncCarrier(item.getField('extra')))
+        throw new Error('Item is no longer available');
+    }
+    // Child documents only appear as independent rows when individually trashed.
+    if (item.parentID) await requireItem(item.parentID);
+    if (!rowShape(item) || (!includeDeleted && item.deleted))
+      throw new Error('Item is no longer available');
+    return item;
   }
 
-  async function load(scope: string): Promise<Catalog> {
-    const version = ++loadVersion;
-    const available = libraries();
-    const catalog = Promise.all(available.map(({ libraryID }) => zotero.Tags.getAll(libraryID)));
-    const [candidates, libraryTags] = await Promise.all([itemsFor(scope, available), catalog]);
-    const tags = new Set<string>();
-    for (const list of libraryTags) for (const { tag } of list) tags.add(tag);
+  async function topLevel(available: Iterable<NativeLibrary>): Promise<NativeItem[]> {
+    return (
+      await Promise.all(
+        Array.from(available, ({ libraryID }) => zotero.Items.getAll(libraryID, true, false)),
+      )
+    ).flat();
+  }
 
-    // Zotero groups all missing data types by library inside this bulk call.
-    if (candidates.length) {
-      await zotero.Items.loadDataTypes(candidates, [
-        'itemData',
-        'creators',
-        'tags',
-        'childItems',
-        'collections',
-      ]);
-    }
-    const items = candidates.filter(ordinary);
+  async function readTags(available: Iterable<NativeLibrary>): Promise<ReadonlySet<string>> {
+    const all = await Promise.all(
+      Array.from(available, ({ libraryID }) => zotero.Tags.getAll(libraryID)),
+    );
+    const tags = new Set<string>();
+    for (const list of all) for (const { tag } of list) tags.add(tag);
+    return tags;
+  }
+
+  const fieldsByType = new Map<number, ItemTypeBinding>();
+  async function projectRows(
+    candidates: readonly NativeItem[],
+    cache: CatalogCache,
+  ): Promise<LibraryRow[]> {
+    const items = candidates.filter(
+      (item) => rowShape(item) && cache.available.has(item.libraryID),
+    );
+    if (!items.length) return [];
+    await zotero.Items.loadDataTypes(items, ROW_DATA);
+    // Standalone notes can cite multiple papers. Load only their relation
+    // metadata, never the bodies or the embedded images of an entire library.
+    const notes = items.filter((item) => item.isNote() && !item.deleted && !item.parentID);
+    if (notes.length) await zotero.Items.loadDataTypes(notes, ['relations']);
     const attachmentIDs: number[] = [];
-    const attachmentCounts = new Map<number, number>();
+    const activeAttachments = new Map<number, readonly number[]>();
     for (const item of items) {
+      if (!ordinaryShape(item, true) || isBasesSyncCarrier(item.getField('extra'))) continue;
       const ids = item.getAttachments(false);
-      if (ids.length) attachmentCounts.set(item.id, ids.length);
+      if (!ids.length) continue;
+      activeAttachments.set(item.id, ids);
       for (const id of ids) attachmentIDs.push(id);
     }
     const filesByParent = new Map<number, MainAttachment[]>();
-    const reads = new Map<number, AttachmentRead>();
+    const readsByParent = new Map<number, AttachmentRead[]>();
     if (attachmentIDs.length) {
       // getItemLastRead() resolves attachment IDs synchronously from Zotero's cache.
       for (const attachment of await zotero.Items.getAsync(attachmentIDs)) {
-        if (attachment.deleted) continue;
-        reads.set(attachment.id, { item: attachment, lastRead: attachment.attachmentLastRead });
-        if (!attachment.parentID) continue;
+        const parent = attachment.parentID;
+        if (attachment.deleted || !parent) continue;
+        let reads = readsByParent.get(parent);
+        if (!reads) readsByParent.set(parent, (reads = []));
+        reads.push({ item: attachment, lastRead: attachment.attachmentLastRead });
         const kind = attachmentKind(attachment);
         if (!kind) continue;
-        const files = filesByParent.get(attachment.parentID);
+        const files = filesByParent.get(parent);
         if (!files) {
-          filesByParent.set(attachment.parentID, [{ item: attachment, kind }]);
+          filesByParent.set(parent, [{ item: attachment, kind }]);
         } else if ((kind === 'pdf') === (files[0]!.kind === 'pdf')) {
           files.push({ item: attachment, kind });
         } else if (kind === 'pdf') {
@@ -463,103 +575,347 @@ export function createWorkspaceHost(
     }
     if (urlCandidates.length) await zotero.Items.loadDataTypes(urlCandidates, ['itemData']);
 
-    const collections = new Set<string>();
-    const libraryMetadata = new Map<
-      number,
-      { names: Map<number, string>; tagColors: ReadonlyMap<string, string> }
-    >();
-    const fieldsByType = new Map<number, ItemTypeBinding>();
-    const selectedAttachments = new Map<number, MainAttachment | null>();
-    const rows: Row[] = [];
+    const rows: LibraryRow[] = [];
     for (const item of items) {
-      let library = libraryMetadata.get(item.libraryID);
-      if (!library) {
-        library = { names: new Map(), tagColors: copyTagColors(zotero.Tags, item.libraryID) };
-        for (const collection of zotero.Collections.getByLibrary(item.libraryID, true, false)) {
-          if (collection.deleted || !collection.name) continue;
-          library.names.set(collection.id, collection.name);
-          collections.add(collection.name);
-        }
-        libraryMetadata.set(item.libraryID, library);
+      if (!rowShape(item)) continue;
+      const regular = item.isRegularItem();
+      const extra = regular ? item.getField('extra') : '';
+      if (regular && isBasesSyncCarrier(extra)) continue;
+      const library = cache.available.get(item.libraryID)!;
+      let colors = cache.colors.get(item.libraryID);
+      if (!colors) {
+        colors = copyTagColors(zotero.Tags, item.libraryID);
+        cache.colors.set(item.libraryID, colors);
       }
-      const memberships = new Set<string>();
-      for (const id of item.getCollections(false)) {
-        const name = library.names.get(id);
-        if (name !== undefined) memberships.add(name);
-      }
-
       let fields = fieldsByType.get(item.itemTypeID);
       if (!fields) {
         fields = bindFields(zotero, item.itemTypeID);
         fieldsByType.set(item.itemTypeID, fields);
       }
-      const bibliography: Partial<Record<NativeColumn, string>> = {};
+      const bibliography: Partial<Record<BibliographicBinding['key'], string>> = {};
       for (const { key, id, unformatted } of fields.bibliography) {
         bibliography[key] = id ? item.getField(id, unformatted) : '';
       }
       const files = filesByParent.get(item.id);
-      const selected = files ? mainAttachment(files, bibliography.url ?? '') : null;
-      selectedAttachments.set(item.id, selected);
+      const self = item.isAttachment() ? attachmentKind(item) : undefined;
+      const selected = self
+        ? { item, kind: self }
+        : files
+          ? mainAttachment(files, bibliography.url ?? '')
+          : null;
+      const canEdit = writable(item);
+      const reads = self
+        ? [{ item, lastRead: item.attachmentLastRead }]
+        : (readsByParent.get(item.id) ?? []);
+      let noteSources: Set<number> | undefined;
+      if (item.isNote() && !item.deleted && !item.parentID) {
+        for (const key of item.relatedItems) {
+          const id = zotero.Items.getIDFromLibraryAndKey(item.libraryID, key);
+          if (id) (noteSources ??= new Set()).add(id);
+        }
+      }
       rows.push({
-        ...bibliography,
-        id: item.id,
-        itemKey: item.key,
-        writable: writable(item),
-        title: bibliography.title ?? '',
-        creators: item
-          .getCreators()
-          .map(({ firstName, lastName, fieldMode }) =>
-            fieldMode === 1 || !firstName ? lastName : `${firstName} ${lastName}`.trim(),
-          )
-          .filter(Boolean)
-          .join('; '),
-        year: bibliography.date?.match(/^(?!0000)\d{4}\b/u)?.[0] ?? '',
-        source:
-          (fields.publication ? item.getField(fields.publication) : '') ||
-          bibliography.publisher ||
-          '',
-        type: fields.type,
-        ...(fields.itemType && { itemType: fields.itemType }),
-        tags: item.getTags().map(({ tag }) => tag),
-        nativeTagColors: library.tagColors,
-        pdf: selected?.kind === 'pdf',
-        ...(selected && { attachment: selected.kind }),
-        added: item.dateAdded,
-        dateModified: item.dateModified,
-        lastRead: readLastRead(item),
-        notesCount: String(item.getNotes(false).length),
-        attachmentsCount: String(attachmentCounts.get(item.id) ?? 0),
-        collections: [...memberships].sort(),
-        extra: item.getField('extra'),
+        row: {
+          ...bibliography,
+          id: item.id,
+          itemKey: item.key,
+          libraryID: item.libraryID,
+          deleted: item.deleted,
+          canRestore: item.deleted && canEdit,
+          writable: !item.deleted && canEdit,
+          filesWritable: !item.deleted && canEdit && filesWritable(library),
+          title: regular ? (bibliography.title ?? '') : item.getDisplayTitle(),
+          abstract: fields.abstract ? item.getField(fields.abstract) : '',
+          inPublications: item.inPublications,
+          creators: regular
+            ? item
+                .getCreators()
+                .map(({ firstName, lastName, fieldMode }) =>
+                  fieldMode === 1 || !firstName ? lastName : `${firstName} ${lastName}`.trim(),
+                )
+                .filter(Boolean)
+                .join('; ')
+            : '',
+          year: bibliography.date?.match(/^(?!0000)\d{4}\b/u)?.[0] ?? '',
+          source:
+            (fields.publication ? item.getField(fields.publication) : '') ||
+            bibliography.publisher ||
+            '',
+          type: fields.type,
+          itemType: fields.itemType,
+          tags: item.getTags().map(({ tag }) => tag),
+          nativeTagColors: colors,
+          pdf: selected?.kind === 'pdf',
+          pdfID: selected?.kind === 'pdf' ? selected.item.id : undefined,
+          ...(selected && { attachment: selected.kind }),
+          added: item.dateAdded,
+          dateModified: item.dateModified,
+          lastRead: regular || self ? readLastRead(item) : '',
+          notesCount: String(regular ? item.getNotes(false).length : 0),
+          attachmentsCount: String(activeAttachments.get(item.id)?.length ?? 0),
+          extra,
+        },
+        parentID: item.parentID,
+        inPublications: item.inPublications,
+        rawCollectionIDs: item.getCollections(true),
+        children: regular ? [...item.getNotes(true), ...item.getAttachments(true)] : [],
+        noteSources,
+        reads,
+        attachment: selected,
       });
     }
-    if (version === loadVersion) {
-      attachmentReads = reads;
-      visibleAttachments = selectedAttachments;
+    return rows;
+  }
+
+  async function readCatalog(): Promise<CatalogCache> {
+    const librariesNow = libraries();
+    const available = new Map(librariesNow.map((library) => [library.libraryID, library]));
+    const [active, trash, tags] = await Promise.all([
+      topLevel(librariesNow),
+      Promise.all(librariesNow.map(({ libraryID }) => zotero.Items.getDeleted(libraryID))),
+      readTags(librariesNow),
+    ]);
+    const index = new LibraryIndex(readTopology(librariesNow));
+    const cache: CatalogCache = { index, tags, available, colors: new Map() };
+    const candidates = new Map(active.map((item) => [item.id, item]));
+    for (const deleted of trash) for (const item of deleted) candidates.set(item.id, item);
+    index.replace(NO_IDS, await projectRows(Array.from(candidates.values()), cache));
+    return cache;
+  }
+
+  async function refreshCatalog(cache: CatalogCache, changes: Invalidation): Promise<void> {
+    const ids = changes.items;
+    if (changes.tagColors.size) {
+      for (const id of changes.tagColors) cache.colors.delete(id);
+      for (const { row } of cache.index.values()) {
+        if (changes.tagColors.has(row.libraryID)) ids.add(row.id);
+      }
     }
-    return { rows, tags, collections };
+    const tags = changes.tags ? await readTags(cache.available.values()) : cache.tags;
+    let topology: LibraryTopology | undefined;
+    if (changes.topology) topology = readTopology(Array.from(cache.available.values()));
+    if (ids.size) {
+      const fetched = await zotero.Items.getAsync(Array.from(ids));
+      const parentIDs = new Set<number>();
+      for (const id of ids) {
+        const oldParent = cache.index.childParents.get(id);
+        if (oldParent && !ids.has(oldParent)) parentIDs.add(oldParent);
+      }
+      for (const { parentID } of fetched) {
+        if (parentID && !ids.has(parentID)) parentIDs.add(parentID);
+      }
+      for (const id of parentIDs) ids.add(id);
+      if (parentIDs.size) fetched.push(...(await zotero.Items.getAsync(Array.from(parentIDs))));
+      cache.index.replace(ids, await projectRows(fetched, cache), topology);
+    } else if (topology) {
+      cache.index.replace(NO_IDS, [], topology);
+    }
+    cache.tags = tags;
+  }
+
+  function load(scope: string, options?: { readonly incremental: boolean }): Promise<Catalog> {
+    const epoch = cacheEpoch;
+    return enqueue(async () => {
+      const current = epoch === cacheEpoch;
+      const changes = current ? pending : invalidation();
+      if (current) pending = invalidation();
+      let cache = current ? cached : undefined;
+      const dirty =
+        changes.items.size || changes.tags || changes.tagColors.size || changes.topology;
+      try {
+        if (
+          !cache ||
+          changes.full ||
+          (!dirty && !options?.incremental && (!subscriptions || scope === lastScope))
+        ) {
+          // An explicit refresh can rediscover data even when no native event was received.
+          cache = await readCatalog();
+        } else if (dirty) {
+          await refreshCatalog(cache, changes);
+        }
+      } catch (error) {
+        if (epoch === cacheEpoch) pending.full = true;
+        throw error;
+      }
+      if (epoch === cacheEpoch) {
+        cached = cache;
+        lastScope = scope;
+      }
+      return cache.index.catalog(scope, cache.tags, chinese());
+    });
+  }
+
+  function locateScope(scope: string) {
+    const [root, key, extra] = scope.split('/');
+    const library = libraries().find((candidate) => libraryScopeID(candidate) === root);
+    if (!library || extra !== undefined || key === '' || key?.startsWith('@')) {
+      throw new Error('Collection is no longer available');
+    }
+    return { library, root: libraryScopeID(library), key };
+  }
+
+  async function nativeCollection(libraryID: number, key: string): Promise<MutableCollection> {
+    const collection = await zotero.Collections.getByLibraryAndKeyAsync(libraryID, key);
+    if (
+      !collection ||
+      collection.deleted ||
+      collection.libraryID !== libraryID ||
+      collection.key !== key
+    ) {
+      throw new Error('Collection is no longer available');
+    }
+    return collection as MutableCollection;
+  }
+
+  function manageCollection(change: CollectionChange): Promise<string> {
+    return enqueue(async () => {
+      const { library, root, key } = locateScope(
+        change.kind === 'create' ? change.parent : change.scope,
+      );
+      const target = key ? await nativeCollection(library.libraryID, key) : undefined;
+      if (target?.deleted) throw new Error('Collection is no longer available');
+      const current = zotero.Libraries.get(library.libraryID);
+      if (!accessible(current) || !libraryWritable(current) || (target && !target.isEditable())) {
+        throw new Error('Collection is read-only');
+      }
+      if (change.kind === 'delete') {
+        if (!target) throw new Error('Collection is no longer available');
+        const parent = target.parentID;
+        target.deleted = true;
+        await target.saveTx({ deleteItems: false });
+        if (parent) {
+          const live = zotero.Collections.getByLibrary(library.libraryID, true, false).find(
+            ({ id }) => id === parent,
+          );
+          if (live) return `${root}/${live.key}`;
+        }
+        return root;
+      }
+      const name = change.name.trim();
+      if (!name) throw new Error('Collection name cannot be empty');
+      if (change.kind === 'create') {
+        const { Collection } = zotero as ZoteroData & { Collection: CollectionConstructor };
+        const collection = new Collection({
+          name,
+          libraryID: library.libraryID,
+          parentID: target?.id,
+        });
+        await collection.saveTx();
+        return `${root}/${collection.key}`;
+      }
+      if (!target) throw new Error('Collection is no longer available');
+      if (target.name !== name) {
+        target.name = name;
+        await target.saveTx();
+      }
+      return `${root}/${target.key}`;
+    });
+  }
+
+  function invalidate(action: string, type: string, ids: readonly (number | string)[]): boolean {
+    switch (type) {
+      case 'item':
+      case 'item-tag':
+      case 'collection-item':
+      case 'file': {
+        if (
+          action === 'redraw' ||
+          (type === 'file' && !['open', 'close', 'pageChange'].includes(action))
+        )
+          return false;
+        let affected = false;
+        for (const raw of ids) {
+          const pair = typeof raw === 'string' && /^(\d+)-(\d+)$/u.exec(raw);
+          const id = itemID(
+            type === 'item-tag'
+              ? pair
+                ? pair[1]!
+                : ''
+              : type === 'collection-item'
+                ? pair
+                  ? pair[2]!
+                  : ''
+                : raw,
+          );
+          if (id === undefined) continue;
+          if (type === 'file' && cached) {
+            const read = cached.index.reads.get(id);
+            // Native page changes do not change last-read on every page turn.
+            if (!read || read.lastRead === read.item.attachmentLastRead) continue;
+          }
+          pending.items.add(id);
+          affected = true;
+        }
+        if (
+          affected &&
+          (type === 'item-tag' || (type === 'item' && ['add', 'delete'].includes(action)))
+        )
+          pending.tags = true;
+        return affected;
+      }
+      case 'tag':
+        pending.tags = true;
+        return true;
+      case 'collection':
+        pending.topology = true;
+        return true;
+      case 'group':
+        // Group membership and native permissions can change which libraries are available.
+        pending.full = true;
+        return true;
+      case 'setting': {
+        let affected = false;
+        for (const raw of ids) {
+          if (typeof raw !== 'string') continue;
+          const color = /^(\d+)\/tagColors$/u.exec(raw);
+          if (color) {
+            pending.tagColors.add(Number(color[1]));
+            affected = true;
+            continue;
+          }
+          const readKey = /^(\d+)\/lastRead_g(\d+)_(.+)$/u.exec(raw);
+          if (!readKey || Number(readKey[1]) !== zotero.Libraries.userLibraryID) continue;
+          if (!cached) {
+            pending.full = true;
+            affected = true;
+            continue;
+          }
+          for (const { item } of cached.index.reads.values()) {
+            if (item.key !== readKey[3]) continue;
+            const library = cached.available.get(item.libraryID);
+            if (library?.libraryType === 'group' && library.libraryTypeID === Number(readKey[2])) {
+              pending.items.add(item.id);
+              affected = true;
+              break;
+            }
+          }
+        }
+        return affected;
+      }
+      default:
+        return false;
+    }
   }
 
   return {
+    inspector: createInspectorHost({
+      zotero,
+      owner,
+      enqueue,
+      requireItem,
+      writable,
+      noteOpened,
+      relatedNotes: (id) => cached?.index.relatedNotes.get(id),
+    }),
+    neo: createNeoBridge(zotero),
+    lifecycle: createLifecycleHost({ zotero, owner, enqueue, requireItem, writable }),
+    manageCollection,
     settings: config.settings,
     initialScope,
     scopes() {
-      const scopes: Scope[] = [{ id: 'all', label: 'All libraries' }];
-      for (const library of libraries()) {
-        const root = scopeID(library);
-        scopes.push({ id: root, label: library.name });
-        const collections = zotero.Collections.getByLibrary(library.libraryID, true, false);
-        const paths = new Map<number, string>();
-        // getByLibrary(..., true) returns parents before their children.
-        for (const collection of collections) {
-          if (collection.deleted) continue;
-          const parent = collection.parentID ? paths.get(collection.parentID) : undefined;
-          const label = `${parent ?? library.name} / ${collection.name}`;
-          paths.set(collection.id, label);
-          scopes.push({ id: `${root}/${collection.key}`, label });
-        }
-      }
-      return scopes;
+      return libraryNavigation(readTopology(libraries()), chinese(), () => 0).map(
+        ({ id, label }) => ({ id, label }),
+      );
     },
     load,
     suggestPropertyKey,
@@ -577,7 +933,9 @@ export function createWorkspaceHost(
         const result = { changed: 0, skipped: 0 };
         const { properties, edit } = changeSchema(config.readProperties(), change, validate);
         // Don't commit a definition if the affected libraries could not even be read.
-        const items = edit ? await itemsFor('all', libraries()) : [];
+        const items = edit
+          ? (await topLevel(libraries())).filter((item) => ordinaryShape(item))
+          : [];
         let batchLoaded = true;
         if (items.length) {
           try {
@@ -632,10 +990,24 @@ export function createWorkspaceHost(
     changeTag(id, tag, add) {
       return enqueue(async () => {
         const name = tagName(tag, add);
-        const item = await requireItem(id);
+        const item = await requireRowItem(id);
         await zotero.Items.loadDataTypes([item], ['tags']);
-        if (!ordinary(item) || !writable(item)) throw new Error('Item is read-only');
+        if (item.deleted || item.parentID || !writable(item)) throw new Error('Item is read-only');
         if (!applyTag(item, name, add)) return;
+        await item.saveTx();
+      });
+    },
+    setStarTag(id, stars) {
+      return enqueue(async () => {
+        if (!Number.isInteger(stars) || stars < 0 || stars > 5) throw new Error('Invalid rating');
+        const item = await requireRowItem(id);
+        await zotero.Items.loadDataTypes([item], ['tags']);
+        if (item.deleted || item.parentID || !writable(item)) throw new Error('Item is read-only');
+        const next = '★'.repeat(stars);
+        const tags = item.getTags().filter(({ tag }) => STAR_TAG.test(tag));
+        if (tags.length === (stars ? 1 : 0) && (!stars || tags[0]?.tag === next)) return;
+        for (const { tag } of tags) item.removeTag(tag);
+        if (next) item.addTag(next);
         await item.saveTx();
       });
     },
@@ -657,28 +1029,68 @@ export function createWorkspaceHost(
         try {
           for (const id of new Set(ids)) {
             try {
-              const item = await requireItem(id);
-              if (change.kind === 'tag') await zotero.Items.loadDataTypes([item], ['tags']);
-              if (!ordinary(item) || !accessible(zotero.Libraries.get(item.libraryID))) {
+              const item =
+                change.kind === 'property' ? await requireItem(id) : await requireRowItem(id);
+              let after: string | undefined;
+              let memberships: number[] | undefined;
+              let collectionEditable = true;
+              if (change.kind === 'property') {
+                const before = item.getField('extra');
+                after = writeProperty(before, property!, change.value);
+                if (before === after) continue;
+              } else if (change.kind === 'tag') {
+                await zotero.Items.loadDataTypes([item], ['tags']);
+                if (item.getTags().some(({ tag }) => tag === name) === change.add) continue;
+              } else {
+                const destination = locateScope(change.scope);
+                const source =
+                  change.removeFrom === undefined ? undefined : locateScope(change.removeFrom);
+                if (
+                  !destination.key ||
+                  destination.library.libraryID !== item.libraryID ||
+                  (source &&
+                    (!change.add || !source.key || source.library.libraryID !== item.libraryID))
+                ) {
+                  result.skipped++;
+                  continue;
+                }
+                if (source?.key === destination.key) continue;
+                await zotero.Items.loadDataTypes([item], ['collections']);
+                const target = await nativeCollection(item.libraryID, destination.key);
+                const previous = source?.key
+                  ? await nativeCollection(item.libraryID, source.key)
+                  : undefined;
+                if (target.deleted || previous?.deleted) {
+                  result.skipped++;
+                  continue;
+                }
+                const before = item.getCollections(true);
+                const hasTarget = before.includes(target.id);
+                const removeID = change.add ? previous?.id : target.id;
+                if (!(change.add && !hasTarget) && !(removeID && before.includes(removeID)))
+                  continue;
+                // Preserve hidden (trashed) memberships and save both sides of a move together.
+                memberships = before.filter((collection) => collection !== removeID);
+                if (change.add && !hasTarget) memberships.push(target.id);
+                collectionEditable = target.isEditable() && (!previous || previous.isEditable());
+              }
+              if (
+                item.deleted ||
+                item.parentID ||
+                !accessible(zotero.Libraries.get(item.libraryID))
+              ) {
                 result.skipped++;
                 continue;
               }
-              const before = change.kind === 'property' ? item.getField('extra') : '';
-              const after =
-                change.kind === 'property' ? writeProperty(before, property!, change.value) : '';
-              const needsChange =
-                change.kind === 'property'
-                  ? before !== after
-                  : item.getTags().some(({ tag }) => tag === name) !== change.add;
-              if (!needsChange) continue;
-              if (!writable(item)) {
+              if (!writable(item) || !collectionEditable) {
                 result.readOnly++;
                 result.skipped++;
                 continue;
               }
-              if (change.kind === 'property') item.setField('extra', after);
-              else applyTag(item, name!, change.add);
-              await item.saveTx();
+              if (after !== undefined) item.setField('extra', after);
+              else if (memberships) item.setCollections(memberships);
+              else if (change.kind === 'tag') applyTag(item, name!, change.add);
+              await item.saveTx(memberships ? { skipDateModifiedUpdate: true } : undefined);
               result.changed++;
             } catch {
               result.skipped++;
@@ -692,15 +1104,30 @@ export function createWorkspaceHost(
       });
     },
     async openItem(id, target) {
-      const item = await requireItem(id);
+      const item = await requireRowItem(id, true);
+      if (
+        target &&
+        !item.deleted &&
+        item.isAttachment() &&
+        (target === 'attachment' ? attachmentKind(item) : item.isPDFAttachment())
+      ) {
+        await pane.viewAttachment(id);
+        return;
+      }
+      if (item.deleted || !item.isRegularItem()) {
+        await pane.selectItem(id);
+        return;
+      }
       if (target === 'attachment') {
-        const shown = visibleAttachments?.get(id);
-        let attachment = shown?.item;
+        const shown = cached?.index.get(id)?.attachment;
+        let attachment = shown
+          ? (await zotero.Items.getAsync(shown.item.id)) || undefined
+          : undefined;
         if (shown === undefined) {
           await zotero.Items.loadDataTypes([item], ['childItems']);
           attachment = (await item.getBestAttachment()) || undefined;
         }
-        if (attachment && !attachment.deleted && attachment.parentID === id) {
+        if (!item.deleted && attachment && !attachment.deleted && attachment.parentID === id) {
           const kind = attachmentKind(attachment);
           // Do not substitute a different attachment if the displayed one changed or disappeared.
           if (kind && (!shown || kind === shown.kind)) {
@@ -717,7 +1144,7 @@ export function createWorkspaceHost(
             : (await zotero.Items.getAsync(item.getAttachments(false))).find(
                 (candidate) => !candidate.deleted && candidate.isPDFAttachment(),
               );
-        if (attachment) {
+        if (!item.deleted && attachment && !attachment.deleted && attachment.parentID === id) {
           await pane.viewAttachment(attachment.id);
           return;
         }
@@ -735,35 +1162,7 @@ export function createWorkspaceHost(
       const notifierID = zotero.Notifier.registerObserver(
         {
           notify(action, type, ids) {
-            // Native tag-color updates may also request an item-tree repaint.
-            if (type === 'item' && action === 'redraw') return;
-            if (type === 'file') {
-              if (action !== 'open' && action !== 'close' && action !== 'pageChange') return;
-              // Zotero updates last read at most once every five minutes on page turns in
-              // the same attachment. Don't reload the catalog for an unchanged timestamp.
-              const cachedReads = attachmentReads;
-              if (
-                cachedReads &&
-                !ids.some((id) => {
-                  const cached = cachedReads.get(Number(id));
-                  return cached && cached.lastRead !== cached.item.attachmentLastRead;
-                })
-              )
-                return;
-            }
-            // Native tag colors and synced group last-read settings affect displayed rows.
-            if (type === 'setting') {
-              const prefix = `${zotero.Libraries.userLibraryID}/lastRead_g`;
-              if (
-                !ids.some(
-                  (id) =>
-                    typeof id === 'string' &&
-                    (/^\d+\/tagColors$/u.test(id) ||
-                      (id.startsWith(prefix) && /^\d+_/u.test(id.slice(prefix.length)))),
-                )
-              )
-                return;
-            }
+            if (!active || !invalidate(action, type, ids)) return;
             const batch = batchNotifications.get(zotero);
             if (batch) batch.add(data);
             else data();
@@ -774,10 +1173,17 @@ export function createWorkspaceHost(
         // Run after Zotero's default-priority attachment-read and tag-color cache observers.
         101,
       );
+      subscriptions++;
       const prefObservers: symbol[] = [];
       const detach = () => {
         if (!active) return;
         active = false;
+        if (--subscriptions === 0) {
+          cacheEpoch++;
+          cached = undefined;
+          pending = invalidation();
+          lastScope = undefined;
+        }
         zotero.Notifier.unregisterObserver(notifierID);
         for (const id of prefObservers) prefs.unregisterObserver(id);
       };
