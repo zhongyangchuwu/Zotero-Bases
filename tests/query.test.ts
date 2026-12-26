@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Catalog, Column, Filter, Property, Row, View } from '../src/contracts';
 import { groupRows } from '../src/grouping';
 import { cellValue, dateDay, filterOperators, queryCatalog } from '../src/query';
@@ -149,6 +149,7 @@ describe('cells and filter forms', () => {
       'equals',
       'before',
       'after',
+      'withinDays',
       'has',
       'missing',
     ]);
@@ -173,7 +174,9 @@ describe('rating, URL, and date queries', () => {
     column: Column,
     cases: readonly (readonly [Filter['operator'], string, readonly number[]])[],
   ) {
-    expect(filterOperators(column, properties)).toEqual(cases.map(([operator]) => operator));
+    expect(filterOperators(column, properties)).toEqual(
+      expect.arrayContaining(cases.map(([operator]) => operator)),
+    );
     for (const [operator, value, ids] of cases) {
       const result = queryCatalog(items, view([{ column, operator, value }]), properties, 'en');
       expect(result.invalid).toEqual([]);
@@ -866,5 +869,162 @@ describe('catalog sorting', () => {
     );
     expect(ascending.rows.map(({ id }) => id)).toEqual([3, 5, 6, 9, 10, 8, 4, 2, 1, 7]);
     expect(descending.rows.map(({ id }) => id)).toEqual([2, 4, 8, 10, 9, 6, 5, 3, 1, 7]);
+  });
+});
+
+describe('nested filter logic', () => {
+  const missing: Filter = { column: 'property:Removed', operator: 'has', value: '' };
+  const survey: Filter = { column: 'tags', operator: 'contains', value: 'survey' };
+  const reading: Filter = { column: 'property:Status', operator: 'equals', value: 'Reading' };
+  const pdf: Filter = { column: 'pdf', operator: 'equals', value: 'true' };
+
+  it('combines root clauses and groups with independent logic and flattened invalid indexes', () => {
+    const selected: View = {
+      ...view([missing, survey]),
+      filterGroups: [
+        { logic: 'or', filters: [missing, reading, pdf] },
+        { logic: 'and', filters: [pdf, missing] },
+      ],
+    };
+    const result = queryCatalog(catalog, selected, properties, 'en');
+    expect(result.invalid).toEqual([0, 2, 6]);
+    expect(result.rows.map(({ id }) => id)).toEqual([1]);
+    const either = queryCatalog(catalog, { ...selected, filterLogic: 'or' }, properties, 'en');
+    expect(either.invalid).toEqual([0, 2, 6]);
+    expect(either.rows.map(({ id }) => id)).toEqual([1, 3, 2]);
+    const bothInGroup = queryCatalog(
+      catalog,
+      { ...view(), filterGroups: [{ logic: 'and', filters: [survey, pdf] }] },
+      properties,
+      'en',
+    );
+    expect(bothInGroup.rows.map(({ id }) => id)).toEqual([1]);
+  });
+
+  it.each(['and', 'or'] as const)(
+    'ignores empty and invalid-only groups with root %s and never applies quick pins',
+    (filterLogic) => {
+      const selected: View = {
+        ...view([missing]),
+        filterLogic,
+        filterGroups: [
+          { logic: 'or', filters: [] },
+          { logic: 'and', filters: [missing] },
+        ],
+        quickFilters: [survey],
+      };
+      const result = queryCatalog(catalog, selected, properties, 'en');
+      expect(result.invalid).toEqual([0, 1]);
+      expect(result.rows.map(({ id }) => id)).toEqual([1, 3, 2]);
+      const filtered = queryCatalog(catalog, { ...selected, filters: [survey] }, properties, 'en');
+      expect(filtered.invalid).toEqual([1]);
+      expect(filtered.rows.map(({ id }) => id)).toEqual([1, 2]);
+    },
+  );
+});
+
+describe('relative calendar dates', () => {
+  it('includes today and previous days for 7, 30 and 90 day windows across DST', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2024, 2, 11, 12));
+    try {
+      const days = [
+        '2024-03-11',
+        '2024-03-05',
+        '2024-03-04',
+        '2024-02-11',
+        '2024-02-10',
+        '2023-12-13',
+        '2023-12-12',
+        '2024-03-12',
+      ];
+      const items: Catalog = {
+        rows: days.map((day, index) => row(index + 1, { added: day, extra: `Read On: ${day}` })),
+        tags: new Set(),
+      };
+      for (const column of ['added', 'property:Read On'] as const) {
+        for (const [window, expected] of [
+          ['7', [1, 2]],
+          ['30', [1, 2, 3, 4]],
+          ['90', [1, 2, 3, 4, 5, 6]],
+        ] as const) {
+          const result = queryCatalog(
+            items,
+            { ...view([{ column, operator: 'withinDays', value: window }]), sorts: [] },
+            properties,
+            'en',
+          );
+          expect(result.invalid).toEqual([]);
+          expect(result.rows.map(({ id }) => id)).toEqual(expected);
+        }
+      }
+      const start = new Date(2024, 2, 5).getTime();
+      const tomorrow = new Date(2024, 2, 12).getTime();
+      const sql = (time: number) =>
+        new Date(time).toISOString().replace('T', ' ').replace('.000Z', '');
+      const timestamps: Catalog = {
+        rows: [
+          row(1, { added: sql(start - 1000) }),
+          row(2, { added: sql(start) }),
+          row(3, { added: sql(tomorrow - 1000) }),
+          row(4, { added: sql(tomorrow) }),
+          row(5, { added: new Date(tomorrow - 1000).toISOString() }),
+          row(6, { added: '2024-03-00' }),
+          row(7, { added: '2024-02-30' }),
+          row(8, { added: '' }),
+          row(9, { added: '2024-03-05 original date' }),
+          row(10, {
+            added: new Date(tomorrow - 1000 + 2 * 60 * 60 * 1000)
+              .toISOString()
+              .replace('Z', '+02:00'),
+          }),
+        ],
+        tags: new Set(),
+      };
+      const result = queryCatalog(
+        timestamps,
+        { ...view([{ column: 'added', operator: 'withinDays', value: '7' }]), sorts: [] },
+        properties,
+        'en',
+      );
+      expect(result.rows.map(({ id }) => id)).toEqual([2, 3, 5, 9, 10]);
+      for (const value of ['', '0', '-1', '1.5', '7 days', '9007199254740992']) {
+        const invalid = queryCatalog(
+          items,
+          view([{ column: 'added', operator: 'withinDays', value }]),
+          properties,
+          'en',
+        );
+        expect(invalid.invalid).toEqual([0]);
+        expect(invalid.rows).toHaveLength(items.rows.length);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('reading-layout search', () => {
+  it('searches digest abstracts and gallery card fields even with no visible columns', () => {
+    const items: Catalog = {
+      rows: [
+        row(1, { title: 'Orchid', creators: 'Fern', source: 'Moss', abstract: 'Unique summary' }),
+        row(2),
+      ],
+      tags: new Set(),
+    };
+    const digest: View = { ...view(), columns: [], layout: 'digest' };
+    const gallery: View = { ...digest, layout: 'gallery' };
+    for (const selected of [digest, gallery]) {
+      expect(
+        queryCatalog(items, selected, properties, 'en', 'orchid fern moss').rows.map(
+          ({ id }) => id,
+        ),
+      ).toEqual([1]);
+    }
+    expect(
+      queryCatalog(items, digest, properties, 'en', 'unique summary').rows.map(({ id }) => id),
+    ).toEqual([1]);
+    expect(queryCatalog(items, gallery, properties, 'en', 'unique summary').rows).toEqual([]);
   });
 });

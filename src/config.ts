@@ -65,6 +65,7 @@ const operators: readonly string[] = [
   'missing',
   'before',
   'after',
+  'withinDays',
 ];
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -104,6 +105,34 @@ function validFilter(value: unknown): boolean {
 
 function filter(value: unknown): value is Filter {
   return validFilter(value) && object(value) && column(value.column);
+}
+
+function filterLogic(value: unknown): value is 'and' | 'or' {
+  return value === 'and' || value === 'or';
+}
+
+function validFilterGroup(value: unknown): boolean {
+  return (
+    object(value) &&
+    filterLogic(value.logic) &&
+    Array.isArray(value.filters) &&
+    value.filters.every(validFilter)
+  );
+}
+
+function filters(value: readonly unknown[]): Filter[] {
+  return value.filter(filter).map(({ column, operator, value }) => ({ column, operator, value }));
+}
+
+function filterGroups(value: unknown): NonNullable<View['filterGroups']> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const groups: NonNullable<View['filterGroups']>[number][] = [];
+  for (const group of value) {
+    if (!object(group) || !filterLogic(group.logic) || !Array.isArray(group.filters))
+      return undefined;
+    groups.push({ logic: group.logic, filters: filters(group.filters) });
+  }
+  return groups;
 }
 
 function validGrouping(value: unknown): boolean {
@@ -208,7 +237,21 @@ function view(value: unknown, strict = false): View | undefined {
   const group = grouping(value.group);
   const density = validDensity(value.density) ? value.density : undefined;
   const widths = columnWidths(value.columnWidths);
-  const layout = value.layout === 'table' || value.layout === 'board' ? value.layout : undefined;
+  const layout =
+    value.layout === 'table' ||
+    value.layout === 'board' ||
+    value.layout === 'digest' ||
+    value.layout === 'gallery'
+      ? value.layout
+      : undefined;
+  const logic = filterLogic(value.filterLogic) ? value.filterLogic : undefined;
+  const groups = filterGroups(value.filterGroups);
+  const quickFilters = Array.isArray(value.quickFilters) ? filters(value.quickFilters) : undefined;
+  const gallerySize =
+    value.gallerySize === 'S' || value.gallerySize === 'M' || value.gallerySize === 'L'
+      ? value.gallerySize
+      : undefined;
+  const hideAbstracts = typeof value.hideAbstracts === 'boolean' ? value.hideAbstracts : undefined;
   const board = boardSettings(value.board);
   const frozenCount =
     typeof value.frozenCount === 'number' &&
@@ -223,6 +266,13 @@ function view(value: unknown, strict = false): View | undefined {
       !value.columns.every(columnName) ||
       !Array.isArray(value.filters) ||
       !value.filters.every(validFilter) ||
+      (value.filterLogic !== undefined && !logic) ||
+      (value.filterGroups !== undefined &&
+        (!Array.isArray(value.filterGroups) || !value.filterGroups.every(validFilterGroup))) ||
+      (value.quickFilters !== undefined &&
+        (!Array.isArray(value.quickFilters) || !value.quickFilters.every(validFilter))) ||
+      (value.gallerySize !== undefined && !gallerySize) ||
+      (value.hideAbstracts !== undefined && hideAbstracts === undefined) ||
       (value.group !== undefined && !validGrouping(value.group)) ||
       (value.density !== undefined && !density) ||
       (value.columnWidths !== undefined && !widths) ||
@@ -240,11 +290,12 @@ function view(value: unknown, strict = false): View | undefined {
         ? DEFAULT_COLUMNS
         : columns,
     sorts: sortRules(value),
-    filters: Array.isArray(value.filters)
-      ? value.filters
-          .filter(filter)
-          .map(({ column, operator, value }) => ({ column, operator, value }))
-      : [],
+    filters: Array.isArray(value.filters) ? filters(value.filters) : [],
+    ...(logic ? { filterLogic: logic } : {}),
+    ...(groups ? { filterGroups: groups } : {}),
+    ...(quickFilters ? { quickFilters } : {}),
+    ...(gallerySize ? { gallerySize } : {}),
+    ...(hideAbstracts !== undefined ? { hideAbstracts } : {}),
     ...(group ? { group } : {}),
     ...(density ? { density } : {}),
     ...(widths ? { columnWidths: widths } : {}),

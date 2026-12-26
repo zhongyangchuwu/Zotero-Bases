@@ -1,3 +1,6 @@
+import type { InspectorHost } from './inspector-native';
+import type { NeoBridge } from './neo';
+
 export type PropertyType =
   | 'text'
   | 'number'
@@ -214,12 +217,19 @@ export type Operator =
   | 'has'
   | 'missing'
   | 'before'
+  | 'withinDays'
   | 'after';
 
 export interface Filter {
   readonly column: Column;
   readonly operator: Operator;
   readonly value: string;
+}
+
+export type FilterLogic = 'and' | 'or';
+export interface FilterGroup {
+  readonly logic: FilterLogic;
+  readonly filters: readonly Filter[];
 }
 
 export type Grouping =
@@ -230,7 +240,8 @@ export type Grouping =
   | { readonly column: 'tags'; readonly tag: string; readonly direction: Direction }
   | { readonly column: 'collections'; readonly collection: string; readonly direction: Direction };
 
-export type ViewLayout = 'table' | 'board';
+export type ViewLayout = 'table' | 'board' | 'digest' | 'gallery';
+export type GallerySize = 'S' | 'M' | 'L';
 
 export interface BoardSettings {
   readonly laneField?: `property:${string}`;
@@ -246,12 +257,17 @@ export interface View {
   readonly columns: readonly Column[];
   readonly sorts: readonly SortRule[];
   readonly filters: readonly Filter[];
+  readonly filterLogic?: FilterLogic;
+  readonly filterGroups?: readonly FilterGroup[];
+  readonly quickFilters?: readonly Filter[];
   readonly group?: Grouping;
   readonly density?: Density;
   readonly columnWidths?: Readonly<Partial<Record<Column, number>>>;
   readonly frozenCount?: number;
   readonly layout?: ViewLayout;
   readonly board?: BoardSettings;
+  readonly hideAbstracts?: boolean;
+  readonly gallerySize?: GallerySize;
 }
 
 export interface Scope {
@@ -259,12 +275,37 @@ export interface Scope {
   readonly label: string;
 }
 
+/** Navigation uses stable user/group and collection keys, never localized paths. */
+export interface LibraryScope extends Scope {
+  readonly kind: 'all' | 'library' | 'collection' | 'unfiled' | 'trash';
+  readonly name: string;
+  readonly parent?: string;
+  readonly libraryID?: number;
+  readonly collectionID?: number;
+  readonly writable: boolean;
+  readonly filesWritable: boolean;
+  readonly count: number;
+}
+
+export type CollectionChange =
+  | { kind: 'create'; parent: string; name: string }
+  | { kind: 'rename'; scope: string; name: string }
+  | { kind: 'delete'; scope: string };
+
 export type AttachmentKind = 'pdf' | 'epub' | 'snapshot' | 'file';
 
 export interface Row
   extends Readonly<Partial<Record<Exclude<NativeColumn, 'tags' | 'pdf' | 'collections'>, string>>> {
   readonly id: number;
   readonly itemKey?: string;
+  readonly abstract?: string;
+  readonly pdfID?: number;
+  readonly libraryID?: number;
+  readonly collectionIDs?: readonly number[];
+  readonly inPublications?: boolean;
+  readonly deleted?: boolean;
+  readonly canRestore?: boolean;
+  readonly filesWritable?: boolean;
   readonly writable: boolean;
   readonly title: string;
   readonly creators: string;
@@ -281,10 +322,15 @@ export interface Row
   readonly extra: string;
 }
 
+export function isBibliographicRow(row: Row): boolean {
+  return row.itemType !== 'attachment' && row.itemType !== 'note' && row.itemType !== 'annotation';
+}
+
 export interface Catalog {
   readonly rows: readonly Row[];
   readonly tags: ReadonlySet<string>;
   readonly collections?: ReadonlySet<string>;
+  readonly navigation?: readonly LibraryScope[];
 }
 
 export interface Preferences {
@@ -330,19 +376,42 @@ export interface MutationResult {
 
 export type BulkChange =
   | { readonly kind: 'property'; readonly key: string; readonly value: PropertyValue }
+  | {
+      readonly kind: 'collection';
+      readonly scope: string;
+      readonly add: boolean;
+      readonly removeFrom?: string;
+    }
   | { readonly kind: 'tag'; readonly tag: string; readonly add: boolean };
 
 export type BulkResult = MutationResult & { readonly readOnly: number };
 
+export interface LifecycleHost {
+  create(scope: LibraryScope, type: string): Promise<number>;
+  identify(scope: LibraryScope, text: string): Promise<readonly number[]>;
+  importPDFs(scope: LibraryScope, paths: readonly string[]): Promise<BulkResult>;
+  copy(ids: readonly number[], format: 'citation' | 'bibliography'): Promise<void>;
+  duplicate(ids: readonly number[]): Promise<BulkResult>;
+  findPDFs?(ids: readonly number[]): Promise<void>;
+  trash(ids: readonly number[]): Promise<BulkResult>;
+  restore(ids: readonly number[], scope: LibraryScope): Promise<BulkResult>;
+  erase(ids: readonly number[], scope: LibraryScope, confirmed: true): Promise<BulkResult>;
+}
+
 /** All DOM is created in the owning document; raw Zotero objects remain in the host. */
 export interface WorkspaceHost {
+  readonly inspector?: InspectorHost;
+  readonly lifecycle?: LifecycleHost;
+  readonly neo?: NeoBridge;
+  manageCollection?(change: CollectionChange): Promise<string>;
   settings(): Preferences;
   change(change: ConfigChange): Promise<MutationResult>;
   scopes(): readonly Scope[];
   initialScope(): string;
-  load(scope: string): Promise<Catalog>;
+  load(scope: string, options?: { incremental: boolean }): Promise<Catalog>;
   setProperty(id: number, key: string, value: PropertyValue): Promise<void>;
   changeTag(id: number, tag: string, add: boolean): Promise<void>;
+  setStarTag?(id: number, stars: number): Promise<void>;
   bulk(ids: readonly number[], change: BulkChange): Promise<BulkResult>;
   suggestPropertyKey(key: string, existing: readonly Property[]): string | undefined;
   openItem(id: number, target: boolean | 'attachment'): Promise<void>;

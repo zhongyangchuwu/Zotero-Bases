@@ -1,6 +1,17 @@
 interface FocusOptions {
   returnFocus?: () => HTMLElement | null;
   initialFocus?: () => HTMLElement | null;
+  point?: { x: number; y: number };
+  replacementAnchor?: () => HTMLElement | null;
+}
+
+export interface Popover {
+  open(anchor: HTMLElement, panel: HTMLElement, options?: FocusOptions): void;
+  close(restoreFocus?: boolean): void;
+  isOpen(panel?: HTMLElement): boolean;
+  reanchor(anchor: HTMLElement, panel: HTMLElement): void;
+  consumeEscape(event: KeyboardEvent): boolean;
+  dispose(): void;
 }
 
 interface OpenPopover {
@@ -28,7 +39,7 @@ function hasOpenNativeSelect(panel: HTMLElement): boolean {
   return false;
 }
 
-export function createPopover(surface: HTMLElement) {
+export function createPopover(surface: HTMLElement): Popover {
   const doc = surface.ownerDocument;
   const view = doc.defaultView;
   const visual = view?.visualViewport;
@@ -49,7 +60,10 @@ export function createPopover(surface: HTMLElement) {
     }
 
     const workspace = surface.getBoundingClientRect();
-    const trigger = anchor.getBoundingClientRect();
+    const point = open.options?.point;
+    const trigger = point
+      ? { left: point.x, top: point.y, bottom: point.y }
+      : anchor.getBoundingClientRect();
     const viewportWidth = doc.documentElement.clientWidth || view.innerWidth;
     const viewportHeight = doc.documentElement.clientHeight || view.innerHeight;
     // Gecko exposes a zero-sized VisualViewport in Zotero's privileged chrome windows.
@@ -93,8 +107,12 @@ export function createPopover(surface: HTMLElement) {
     const belowSpace = bottom - below;
     const aboveSpace = above - top;
     const placeBelow = height <= belowSpace || belowSpace >= aboveSpace;
-    const maxHeight = placeBelow ? belowSpace : aboveSpace;
-    const panelTop = placeBelow ? below : above - Math.min(height, maxHeight);
+    const maxHeight = point ? bottom - top : placeBelow ? belowSpace : aboveSpace;
+    const panelTop = point
+      ? clamp(point.y, top, bottom - Math.min(height, maxHeight))
+      : placeBelow
+        ? below
+        : above - Math.min(height, maxHeight);
     const panelLeft = clamp(trigger.left, left, right - Math.min(box.width, width));
     panel.style.setProperty('--zb-popover-left', `${panelLeft}px`);
     panel.style.setProperty('--zb-popover-top', `${panelTop}px`);
@@ -129,7 +147,7 @@ export function createPopover(surface: HTMLElement) {
     const open = current;
     if (!open || !view) return;
     const path = event.composedPath();
-    if (path.includes(open.anchor) || path.includes(open.panel)) return;
+    if (path.includes(open.panel) || (!open.options?.point && path.includes(open.anchor))) return;
     // Windows sends the option press to Gecko's separate XUL menu before the
     // HTML select receives change. Keep its owning panel mounted for that commit.
     const menu = doc.getElementById('ContentSelectDropdownPopup');
@@ -191,7 +209,7 @@ export function createPopover(surface: HTMLElement) {
 
   function open(anchor: HTMLElement, panel: HTMLElement, options?: FocusOptions): void {
     if (disposed || !view || !surface.isConnected || !surface.contains(anchor)) return;
-    if (current?.anchor === anchor) {
+    if (current?.anchor === anchor && !options?.point) {
       // The trigger was chosen directly; Escape may instead use the caller's return target.
       const shouldRestore = canReturnFocus(current.panel);
       close(false);
@@ -236,8 +254,12 @@ export function createPopover(surface: HTMLElement) {
       // A render may synchronously reanchor before the observer sees the old node's removal.
       const open = current;
       if (!open) return;
-      if (!surface.contains(open.anchor) || open.panel.parentElement !== surface) {
+      if (open.panel.parentElement !== surface) {
         close();
+      } else if (!surface.contains(open.anchor)) {
+        const next = open.options?.replacementAnchor?.();
+        if (next && surface.contains(next)) reanchor(next, open.panel);
+        else close();
       } else {
         schedulePosition();
       }

@@ -1,0 +1,423 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { zip } from './zip.mjs';
+import { dualMeter, prepareDual, treeMemory } from './dual-audit.mjs';
+
+// No host profile, home, display, data directory or network is mounted in the sandbox.
+const client = resolve(process.env.ZOTERO_DIR || 'build/host/app');
+const dual = process.argv.includes('--dual');
+const xvfb = process.env.XVFB_ROOT
+  ? resolve(process.env.XVFB_ROOT)
+  : dual &&
+    (await access('/usr/bin/Xvfb').then(
+      () => false,
+      () => resolve('../pdf-figures/build/zotero-figure/run/assets/xvfb-root'),
+    ));
+const xpi = resolve(process.env.BASES_XPI || 'build/zotero-bases.xpi');
+const phase2 = !dual && process.argv.includes('--phase2');
+const output = resolve(
+  dual
+    ? 'build/ui-audit-dual-plugin'
+    : phase2
+      ? 'build/ui-audit-phase2'
+      : 'build/ui-audit-native-parity',
+);
+const label = dual
+  ? 'Bases × Neo · 跨插件科研闭环'
+  : phase2
+    ? 'Phase 2 · 摘要流、画廊与综述'
+    : '原生文库工作区';
+const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
+const productID = manifest.applications.zotero.id;
+const driverID = 'workspace-audit@local.invalid';
+const driver = zip([
+  [
+    'manifest.json',
+    Buffer.from(
+      JSON.stringify({
+        manifest_version: 2,
+        name: 'Isolated workspace acceptance driver',
+        version: '1.0',
+        applications: {
+          zotero: {
+            id: driverID,
+            update_url: 'https://127.0.0.1:9/offline-driver-updates.json',
+            strict_min_version: '11.0',
+            strict_max_version: '11.*',
+          },
+        },
+      }),
+    ),
+  ],
+  [
+    'bootstrap.js',
+    Buffer.concat([
+      await readFile('tools/native-probe.js'),
+      ...(phase2 ? [Buffer.from('\n'), await readFile('tools/phase2-probe.js')] : []),
+      ...(dual
+        ? await Promise.all(
+            ['dual-probe', 'dual-notes', 'dual-reader', 'dual-lifetime'].map(async (name) =>
+              Buffer.from(`\n${await readFile(`tools/${name}.js`, 'utf8')}`),
+            ),
+          )
+        : []),
+    ]),
+  ],
+]);
+await Promise.all([access(xpi), access(`${client}/zotero`), access(`${xvfb || ''}/usr/bin/Xvfb`)]);
+const packageBytes = await readFile(xpi);
+const sha256 = createHash('sha256').update(packageBytes).digest('hex');
+const run = await mkdtemp(resolve('build/native-run-'));
+console.log('Isolated profile:', run);
+await mkdir(`${run}/audit`);
+if (!dual) await writeFile(`${run}/article.pdf`, article());
+
+function article(index = 0) {
+  const [accent, title] = [
+    ['0.04 0.34 0.40', 'A field guide to urban biodiversity'],
+    ['0.26 0.29 0.59', 'Adaptive design for habitat surveys'],
+    ['0.66 0.29 0.12', 'Canopy structure and thermal comfort'],
+    ['0.17 0.42 0.29', 'Seasonal observations in public gardens'],
+    ['0.36 0.23 0.45', 'Connectivity in fragmented landscapes'],
+  ][index];
+  const line = (x, y, size, text, bold = false) =>
+    `BT /F${bold ? 2 : 1} ${size} Tf ${x} ${y} Td (${text}) Tj ET`;
+  // The first page has a colored masthead and a chart. The second is solid red
+  // so a live page-number error cannot pass the thumbnail pixel check.
+  const stream = [
+    `${accent} rg 0 715 612 77 re f`,
+    '1 1 1 rg',
+    line(44, 746, 20, 'FIELD   /   ECOLOGY', true),
+    line(470, 748, 11, `Vol. 0${index + 1}     202${5 - index}`),
+    '0.10 0.15 0.18 rg',
+    line(44, 660, 24, title, true),
+    line(
+      44,
+      628,
+      14,
+      ['Clara Rivera', 'Jo Chen', 'Alex Morgan', 'Arun Shah', 'Taylor Clark'][index],
+    ),
+    `${accent} rg`,
+    line(44, 578, 14, 'ABSTRACT', true),
+    '0.19 0.22 0.25 rg',
+    ...[
+      'Repeated seasonal surveys reveal how local conditions shape the distribution',
+      'of native species. We compare neighborhood transects across a network of',
+      'connected habitats and discuss implications for urban planning.',
+    ].map((text, i) => line(44, 553 - i * 19, 13, text)),
+    '0.94 0.96 0.97 rg 44 274 524 198 re f',
+    ...Array.from(
+      { length: 12 },
+      (_, i) => `${accent} rg ${67 + 41 * i} 300 24 ${33 + ((i * 53 + index * 37) % 120)} re f`,
+    ),
+    '0.24 0.30 0.34 rg',
+    line(44, 247, 11, 'FIGURE 1.   Seasonal abundance by study site.', true),
+    ...[0, 1].flatMap((i) => [
+      line(44 + 272 * i, 196, 16, i ? 'Results' : 'Study design', true),
+      ...Array.from(
+        { length: 7 },
+        (_, j) =>
+          `0.45 0.49 0.52 rg ${44 + 272 * i} ${170 - j * 15} ${j === 6 ? 145 : 237 - ((j * 13) % 25)} 3 re f`,
+      ),
+    ]),
+    line(44, 31, 10, 'URBAN FIELD STUDIES     /     LOCAL TEST EDITION'),
+    line(551, 31, 10, '1'),
+    '',
+  ].join('\n');
+  const second = '1 0 0 rg 0 0 612 792 re f\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 7 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 8 0 R >>',
+    `<< /Length ${second.length} >>\nstream\n${second}endstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const [index, object] of objects.entries()) {
+    xref += `${String(pdf.length).padStart(10, '0')} 00000 n \n`;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  return `${pdf}${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
+}
+
+const table = {
+  id: 'articles',
+  name: 'Articles',
+  scope: 'user',
+  columns: ['title', 'creators', 'year', 'pdf', 'notesCount', 'attachmentsCount', 'tags', 'source'],
+  columnWidths: {
+    title: 305,
+    creators: 155,
+    year: 82,
+    pdf: 70,
+    notesCount: 86,
+    attachmentsCount: 128,
+  },
+  filters: [],
+  sorts: [{ column: 'title', direction: 'asc' }],
+  frozenCount: 1,
+};
+const sandbox = `
+set -eu
+umask 077
+export HOME=/run/home XDG_CONFIG_HOME=/run/home/config XDG_DATA_HOME=/run/home/share XDG_CACHE_HOME=/run/home/cache
+export XDG_RUNTIME_DIR=/run/home/runtime TMPDIR=/tmp GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0 LIBGL_ALWAYS_SOFTWARE=1
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+mkdir -m 700 -p "$HOME" "$XDG_RUNTIME_DIR"
+mkdir -m 1777 /tmp/.X11-unix
+coproc DISPLAY_SERVER { LD_LIBRARY_PATH=/xvfb/usr/lib /usr/bin/Xvfb -displayfd 1 -screen 0 1920x1200x24 -nolisten tcp -extension GLX 2>/run/xvfb.log; }
+read -r -t 10 -u "\${DISPLAY_SERVER[0]}" display
+export DISPLAY=:$display
+${dual ? dualMeter : ''}
+exec /zotero/zotero -no-remote -profile /run/profile -debug-text > /run/zotero.log 2>&1
+`;
+
+async function runProfile(mode, restart = false) {
+  const name = restart ? 'restart' : mode;
+  const path = `${run}/${mode}`;
+  await mkdir(`${path}/profile/extensions`, { recursive: true });
+  await mkdir(`${path}/data`, { recursive: true });
+  const extra = dual ? await prepareDual(path) : {};
+  if (phase2 && !restart) {
+    for (let i = 1; i <= 4; i++) await writeFile(`${path}/paper-${i}.pdf`, article(i));
+  }
+  const prefs = {
+    'app.update.enabled': false,
+    'app.update.auto': false,
+    'extensions.update.enabled': false,
+    'extensions.autoDisableScopes': 0,
+    'extensions.logging.enabled': true,
+    'extensions.systemAddon.update.enabled': false,
+    'extensions.zotero.useDataDir': true,
+    'extensions.zotero.dataDir': '/run/data',
+    'extensions.zotero.sync.autoSync': false,
+    'extensions.zotero.showPostUpgradeBanner': false,
+    'extensions.zotero.sync.reminder.setUp.enabled': false,
+    'extensions.zotero.sync.reminder.autoSync.enabled': false,
+    'extensions.zotero.retractions.enabled': false,
+    'extensions.zotero.sync.storage.enabled': false,
+    'extensions.zotero.autoRecognizeFiles': true,
+    'extensions.zotero.firstRun2': false,
+    ...(dual && { 'extensions.zotero.firstRun': false }),
+    'extensions.zotero.reportTranslationFailure': false,
+    'extensions.zotero.httpServer.enabled': false,
+    'extensions.zotero.automaticScraperUpdates': false,
+    'extensions.zotero.streaming.enabled': false,
+    'extensions.zoteroOpenOfficeIntegration.skipInstallation': true,
+    'intl.locale.requested': 'en-US',
+    'browser.theme.toolbar-theme': 1,
+    'extensions.zotero.debug.level': 4,
+    'extensions.zotero-bases.preferences.v1': JSON.stringify({
+      language: 'en-US',
+      openOnStartup: true,
+      openMode: mode,
+    }),
+    'extensions.zotero-bases.schema.v1': '[]',
+    'extensions.zotero-bases.views.v1': JSON.stringify({ views: [table], active: table.id }),
+  };
+  await Promise.all([
+    ...(!restart
+      ? [
+          writeFile(`${path}/profile/extensions/${productID}.xpi`, packageBytes),
+          writeFile(`${path}/profile/extensions/${driverID}.xpi`, driver),
+        ]
+      : []),
+    writeFile(
+      `${path}/profile/user.js`,
+      Object.entries(prefs)
+        .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`)
+        .join('\n'),
+    ),
+    writeFile(
+      `${path}/plan.json`,
+      JSON.stringify({
+        mode,
+        productID,
+        basesVersion: manifest.version,
+        table,
+        phase2,
+        restart,
+        dual,
+        sha256,
+        ...extra,
+      }),
+    ),
+    ...(restart ? [rm(`${path}/results.json`)] : []),
+  ]);
+  const result = spawnSync(
+    'bwrap',
+    [
+      '--unshare-net',
+      '--unshare-pid',
+      '--unshare-ipc',
+      '--unshare-uts',
+      '--die-with-parent',
+      '--new-session',
+      '--clearenv',
+      '--setenv',
+      'PATH',
+      '/usr/bin',
+      '--setenv',
+      'LANG',
+      'C.UTF-8',
+      '--setenv',
+      'LC_ALL',
+      'C.UTF-8',
+      '--setenv',
+      'TZ',
+      'UTC',
+      '--ro-bind',
+      '/usr',
+      '/usr',
+      ...(xvfb
+        ? [
+            '--overlay-src',
+            '/usr/bin',
+            '--overlay-src',
+            `${xvfb}/usr/bin`,
+            '--ro-overlay',
+            '/usr/bin',
+            '--ro-bind',
+            xvfb,
+            '/xvfb',
+          ]
+        : []),
+      '--symlink',
+      'usr/bin',
+      '/bin',
+      '--symlink',
+      'usr/lib',
+      '/lib',
+      '--symlink',
+      'usr/lib',
+      '/lib64',
+      '--symlink',
+      'usr/bin',
+      '/sbin',
+      ...['/etc/fonts', '/etc/ld.so.cache', '/etc/glvnd', '/sys/devices/system/cpu'].flatMap(
+        (file) => ['--ro-bind-try', file, file],
+      ),
+      '--proc',
+      '/proc',
+      '--dev',
+      '/dev',
+      '--tmpfs',
+      '/tmp',
+      '--bind',
+      path,
+      '/run',
+      '--bind',
+      `${run}/audit`,
+      '/audit',
+      ...(dual ? [] : ['--ro-bind', `${run}/article.pdf`, '/article.pdf']),
+      '--ro-bind',
+      client,
+      '/zotero',
+      '--chdir',
+      '/run',
+      '/usr/bin/bash',
+      '-c',
+      sandbox,
+    ],
+    { stdio: 'inherit', timeout: dual ? 360000 : 150000, killSignal: 'SIGKILL' },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(`Zotero exit: ${result.status} ${result.signal ?? ''}. See ${path}/zotero.log`);
+  const report = JSON.parse(await readFile(`${path}/results.json`, 'utf8'));
+  const log = await readFile(`${path}/zotero.log`, 'utf8');
+  report.mode = name;
+  report.removeController = (log.match(/removeController/gu) ?? []).length;
+  await copyFile(`${path}/zotero.log`, `${run}/audit/zotero-${name}.log`);
+  if (dual) {
+    report.neoHash = extra.neoHash;
+    report.tree = await treeMemory(path);
+    await copyFile(`${path}/rss.tsv`, `${run}/audit/rss.tsv`);
+  }
+  const watchers = new Set();
+  let registered = 0;
+  for (const [, action, id] of log.matchAll(
+    /(Registering notifier observer|Unregistering notifier observer in notifier with id) '((?:zotero-bases|neo-visual-library|zotero-neo)[^']*)'/gi,
+  )) {
+    if (action.startsWith('Register')) {
+      watchers.add(id);
+      registered++;
+    } else watchers.delete(id);
+  }
+  report.notifierLog = { registered, remaining: [...watchers] };
+  console.log(`${name}:`, report.checks.map(({ name }) => name).join(' / '));
+  if (
+    report.failure ||
+    report.issues?.length ||
+    report.errors.length ||
+    report.removeController ||
+    !registered ||
+    watchers.size
+  ) {
+    console.error(report.failure, report.issues, report.errors, report.notifierLog, {
+      removeController: report.removeController,
+    });
+    throw new Error(
+      `Native audit failed. Diagnostics: ${path}/results.json and ${path}/zotero.log`,
+    );
+  }
+  return report;
+}
+
+const main = await runProfile('tab');
+const reports = dual
+  ? [main]
+  : [main, phase2 ? await runProfile('tab', true) : await runProfile('window')];
+const checks = reports.flatMap((report) => report.checks);
+const shots = reports.flatMap((report) => report.shots);
+const escaped = (value) =>
+  String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+const html = `<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zotero Bases · ${label}</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif;background:light-dark(#f3f5f7,#14171b);color:light-dark(#202935,#e7ecf0)}body{max-width:1600px;margin:0 auto;padding:3vw}h1{font-weight:640;letter-spacing:-.03em;line-height:1.15}header,details,figure{background:light-dark(white,#222831);border:1px solid light-dark(#dce1e7,#3a424e);border-radius:12px;margin:0 0 20px;padding:1.2em}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,590px),1fr));gap:18px}section figure{margin:0}img{display:block;width:100%;height:auto}figcaption,summary{font-weight:600;margin-bottom:.65em}small{float:right;color:light-dark(#566476,#c4cbd4);font-weight:400}a{color:light-dark(#245a9f,#9fbef8)}code{overflow-wrap:anywhere;white-space:pre-wrap}summary{cursor:pointer}header p{margin:0}strong{color:light-dark(#126f53,#6ad6aa)}li{margin-bottom:.45em}
+</style>
+<header><p>ZOTERO BASES　/　${escaped(manifest.version)}${dual ? '　×　ZOTERO NEO　/　1.0.0 FULL' : ''}</p><h1>${label} · 视觉验收</h1><p>Zotero ${escaped(main.version)} · Linux / Xvfb · 独立离线 Profile · <strong>${checks.length} 项通过</strong> · 插件控制台错误 0 · removeController 0 · <a href="results.json">原始记录</a></p><code>SHA-256　${sha256}</code>${dual ? `<br><code>Neo SHA-256　${main.neoHash}</code><p>Engine 4.3.0　·　进程树峰值 RSS ${main.tree.peakMiB} MiB　·　<a href="rss.tsv">${main.tree.samples} 次采样</a></p>` : ''}</header>
+<details><summary>展开数据库、交互和清理证据</summary><ol>${checks.map(({ name, evidence }) => `<li>${escaped(name)}　<code>${escaped(JSON.stringify(evidence))}</code></li>`).join('')}</ol></details>
+${(dual
+  ? [...new Set(shots.map(({ group }) => group))]
+  : phase2
+    ? ['学术视图', '筛选与命令', '综述导出', '主题对照', '响应式布局', '大库与缓存']
+    : ['工作区', '主题对照', '检查器', '批量与生命周期', '响应式布局']
+)
+  .map(
+    (group) =>
+      `<h2>${escaped(group)}</h2><section>${shots
+        .filter((shot) => shot.group === group)
+        .map(
+          ({ file, title, width, height }) =>
+            `<figure><figcaption><small>${width} × ${height}</small>${escaped(title)}</figcaption><a href="${file}"><img loading="lazy" src="${file}" width="${width}" height="${height}" alt="${escaped(title)}"></a></figure>`,
+        )
+        .join('')}</section>`,
+  )
+  .join('')}</html>`;
+await mkdir(output, { recursive: true });
+if (dual) await copyFile(`${run}/audit/rss.tsv`, `${output}/rss.tsv`);
+await Promise.all(shots.map(({ file }) => copyFile(`${run}/audit/${file}`, `${output}/${file}`)));
+await writeFile(
+  `${output}/results.json`,
+  JSON.stringify({ checks: checks.length, sha256, bytes: packageBytes.length, reports }, null, 2) +
+    '\n',
+);
+await writeFile(`${output}/index.html`, html);
+for (const report of reports)
+  await copyFile(`${run}/audit/zotero-${report.mode}.log`, `${output}/zotero-${report.mode}.log`);
+await rm(run, { recursive: true });
+console.log(
+  `PASS ${checks.length} native checks; ${shots.length} screenshots: ${output}/index.html`,
+);

@@ -1,5 +1,6 @@
 import {
   NATIVE_COLUMN_BY_KEY,
+  isBibliographicRow,
   isNativeColumn,
   type Column,
   type NativeColumn,
@@ -18,6 +19,7 @@ import { createAttachmentIcon, createItemTypeIcon } from './semantic-icons';
 
 export interface CellActions {
   open(row: Row, target: boolean | 'attachment'): void;
+  select?(row: Row): void;
   tagColor?: (row: Row, name: string) => { native?: string; tone?: OptionColorKey } | undefined;
   linkActions?: { open(url: string): void; copy(text: string): void };
   authorFormat?: () => GlobalPreferences['authorFormat'];
@@ -80,7 +82,7 @@ const CHOICE_TONES = ['sky', 'violet', 'teal', 'rose'] as const;
 const NATIVE_TAG_COLOR = '--zb-native-tag-color';
 const HEX_COLOR = /^#[\da-f]{6}$/iu;
 
-function choiceTone(value: string): OptionColorKey {
+export function choiceTone(value: string): OptionColorKey {
   const key = value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
   switch (key) {
     case 'done':
@@ -616,9 +618,18 @@ export function createCellRenderers(document: Document, actions: CellActions) {
 
   const native: Partial<Record<NativeColumn, (context: Cell) => void>> = {
     title(context) {
-      const title = button(context, () => actions.open(context.row, false), 'zb-item-title');
+      const title = button(
+        context,
+        () => {
+          if (actions.select) actions.select(context.row);
+          else actions.open(context.row, false);
+        },
+        'zb-item-title',
+      );
       title.textContent = rowName(context.row);
-      title.title = `${rowName(context.row)} · ${actions.text('locate')}`;
+      title.title = actions.select
+        ? rowName(context.row)
+        : `${rowName(context.row)} · ${actions.text('locate')}`;
       const actionsBox = element('span', 'zb-title-actions');
       const open = element('button', 'zb-title-action', actions.text('open'));
       open.type = 'button';
@@ -721,7 +732,8 @@ export function createCellRenderers(document: Document, actions: CellActions) {
       const draw = native[column];
       if (draw) draw(context);
       else nativeValue(context, column);
-    } else if (property) custom[property.type](context, property);
+    } else if (!isBibliographicRow(row)) readOnly(context);
+    else if (property) custom[property.type](context, property);
     else plain(context);
     return cell;
   }

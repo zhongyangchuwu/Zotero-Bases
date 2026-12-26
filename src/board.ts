@@ -1,7 +1,7 @@
 import { BoardKeys } from './board-keys';
 import type { BoardLane } from './board-model';
 import { optionTone } from './cell-renderers';
-import type { Property, Row } from './contracts';
+import { isBibliographicRow, type Property, type Row } from './contracts';
 import { readProperty } from './extra';
 import { createFieldIcon } from './field-icons';
 import { messages, type Language } from './i18n';
@@ -494,7 +494,7 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
     destination?: string,
     queueRating = false,
   ): Promise<void> {
-    if (!state || !row.writable || disposed || state.loading) return;
+    if (!state || !row.writable || !isBibliographicRow(row) || disposed || state.loading) return;
     const card = mountedCard(row.id)?.element;
     const existing = pending.get(row.id);
     if (existing) {
@@ -620,7 +620,13 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
       focusLane(lane, next);
     } else if (card && typeof command === 'object') {
       const property = state.property.type === 'rating' ? state.property : state.rating;
-      if (!property || !card.row.writable || pending.has(card.row.id)) return false;
+      if (
+        !property ||
+        !card.row.writable ||
+        !isBibliographicRow(card.row) ||
+        pending.has(card.row.id)
+      )
+        return false;
       if (readProperty(card.row.extra, property) !== command.rating)
         void rate(card.row, property, command.rating).catch(() => {});
     } else if (card && command === 'locate') {
@@ -669,7 +675,13 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
   function onDoubleClick(event: MouseEvent): void {
     const target = targetElement(event.target);
     const card = cardAt(laneAt(target), target);
-    if (card && !target?.closest(INTERACTIVE)) actions.open(card.row, false);
+    if (
+      card &&
+      !target?.closest(
+        `${INTERACTIVE}, [data-column="notesCount"], [data-column="attachmentsCount"]`,
+      )
+    )
+      actions.open(card.row, false);
   }
 
   function onFocus(event: FocusEvent): void {
@@ -723,7 +735,11 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
 
   function canDrop(lane: LaneNode, source = currentDrag()): boolean {
     return Boolean(
-      source && lanes.get(lane.lane.id) === lane && lane !== source.lane && lane.lane.writable,
+      source &&
+        isBibliographicRow(source.card.row) &&
+        lanes.get(lane.lane.id) === lane &&
+        lane !== source.lane &&
+        lane.lane.writable,
     );
   }
 

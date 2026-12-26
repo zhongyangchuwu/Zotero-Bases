@@ -14,6 +14,9 @@ import {
   type GlobalPreferenceStore,
 } from './global-preferences';
 import { publishLaunchAPI, type BasesAPIHost, type LaunchRegistration } from './launch';
+import { createNoteLifetime } from './note-lifetime';
+import { createPageCache, removePageCache } from './page-cache';
+import { createReviewHost } from './review-native';
 import { mountPreferences } from './preferences';
 import { createSyncController, type SyncPort } from './sync';
 import {
@@ -30,6 +33,7 @@ const POPUP_URI = 'chrome://zotero-bases/content/window.xhtml';
 const HTML = 'http://www.w3.org/1999/xhtml';
 const PANE_ID = 'zotero-bases-prefs';
 const PANE_MOUNT = Symbol.for('zotero-bases.mount-preference-pane');
+const ADDON_UNINSTALL = 6;
 const NATIVE_COLORS = [
   ['background', '--color-background'],
   ['surface', '--material-sidepane'],
@@ -57,6 +61,7 @@ type Main = Window & {
   ZoteroPane: LibraryOwner['ZoteroPane'] & {
     readonly loadedPromise: Promise<void>;
     waitForLibraryView(tabID: string): Promise<unknown>;
+    openNote(id: number, options: { openInWindow: true }): Promise<unknown>;
   };
   Zotero_Tabs: Tabs;
 };
@@ -89,6 +94,14 @@ declare const Zotero: ZoteroData &
   BasesAPIHost & {
     readonly Prefs: Prefs & { get(name: 'fontSize'): number };
     readonly initializationPromise: Promise<unknown>;
+    readonly uiReadyPromise: Promise<unknown>;
+    readonly Keys: { getKeyForCommand(command: string): string };
+    readonly DragDrop: {
+      getDataFromDataTransfer(transfer: DataTransfer): {
+        dataType: string;
+        data: readonly { path: string }[];
+      };
+    };
     readonly locale: string;
     getMainWindow(): Window | null;
     readonly UIProperties: { registerRoot(root: Element): void };
@@ -148,6 +161,8 @@ declare const Components: {
 
 const sessions = new Map<Window, Session>();
 let registration: { destruct(): void } | undefined;
+let openAtStartup = false;
+let notes: ReturnType<typeof createNoteLifetime> | undefined;
 let menu: string | undefined;
 let librarySync: (SyncPort & { stop(): void }) | undefined;
 let launch: LaunchRegistration | undefined;
@@ -155,6 +170,10 @@ let paneID: string | undefined;
 let paneRegistration = Promise.resolve();
 let globalStore: GlobalPreferenceStore | undefined;
 const preferenceMounts = new Map<HTMLElement, () => void>();
+
+export function install(): void {
+  globalPreferences();
+}
 
 function globalPreferences() {
   return (globalStore ??= createGlobalPreferenceStore(Zotero.Prefs));
@@ -238,7 +257,7 @@ function sessionFor(owner: Main): Session {
     session = {
       owner,
       tabs: owner.Zotero_Tabs,
-      host: createWorkspaceHost(Zotero, Zotero.Prefs, owner, Zotero.locale),
+      host: createWorkspaceHost(Zotero, Zotero.Prefs, owner, Zotero.locale, notes?.track),
     };
     sessions.set(owner, session);
   }
@@ -253,7 +272,19 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
     'flex:1;min-width:0;min-height:0;overflow:auto;width:100%;contain:inline-size style;isolation:isolate;';
   parent.append(root);
   const { owner } = session;
+  const pages = createPageCache(Zotero, root.ownerDocument);
   const media = owner.matchMedia('(prefers-color-scheme: dark)');
+  // Zotero 11's window-capture handler selects Library before a PDF dragover
+  // reaches its original target. Keep the receiving tab under the pointer.
+  const keepDropTarget = (event: DragEvent) => {
+    if (
+      session.tab &&
+      session.tabs.selectedIsLibrary &&
+      event.dataTransfer?.types.includes('Files')
+    ) {
+      session.tabs.select(session.tab.id);
+    }
+  };
   const updateTypography = () => {
     const { fontFamily, fontSize } = owner.getComputedStyle(owner.document.documentElement);
     // Resolve the font scale against the main window's rem, even in the pop-out.
@@ -274,10 +305,24 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
     Zotero.UIProperties.registerRoot(root);
     const unmount = mountWorkspace(root, session.host, {
       language: language(),
+      thumbnail: (id, signal) => pages.get(id, signal),
+      review: createReviewHost(Zotero, owner),
+      async openNote(id) {
+        const tracker = notes;
+        tracker?.track(await owner.ZoteroPane.openNote(id, { openInWindow: true }));
+      },
       popOut,
       sync: librarySync,
       global: globalPreferences(),
       openPreferences,
+      copyKeys: {
+        citation: Zotero.Keys.getKeyForCommand('copySelectedItemCitationsToClipboard'),
+        bibliography: Zotero.Keys.getKeyForCommand('copySelectedItemsToClipboard'),
+      },
+      droppedFiles(transfer) {
+        const drop = Zotero.DragDrop.getDataFromDataTransfer(transfer);
+        return drop.dataType === 'application/x-moz-file' ? drop.data.map(({ path }) => path) : [];
+      },
       linkActions: {
         open: (url) => guarded(() => Zotero.launchURL(url)),
         copy: (text) =>
@@ -289,6 +334,7 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
           }),
       },
     });
+    if (popOut) root.addEventListener('dragover', keepDropTarget, true);
     media.addEventListener('change', update);
     return {
       focus: () => {
@@ -298,12 +344,15 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       },
       dispose: () => {
         media.removeEventListener('change', update);
+        if (popOut) root.removeEventListener('dragover', keepDropTarget, true);
         root.removeEventListener('UIPropertiesChanged', updateTypography);
         unmount();
+        pages.dispose();
         root.remove();
       },
     };
   } catch (error) {
+    pages.dispose();
     root.remove();
     throw error;
   }
@@ -462,7 +511,7 @@ function closeSession(owner: Window, nativeClose: boolean): void {
   }
 }
 
-export function startup({ id, rootURI }: RootData): void {
+export function startup({ id, rootURI }: RootData, reason: number): void {
   if (registration) return;
   const chrome = Components.classes['@mozilla.org/addons/addon-manager-startup;1'].getService(
     Components.interfaces.amIAddonManagerStartup,
@@ -490,6 +539,7 @@ export function startup({ id, rootURI }: RootData): void {
     if (!menuID) throw new Error('Zotero refused the Bases Tools menu');
     menu = menuID;
     registration = registered;
+    notes = createNoteLifetime(Zotero.Notifier);
     Zotero[PANE_MOUNT] = mountPreferencePane;
     launch = publishLaunchAPI(Zotero, {
       ready: Zotero.initializationPromise,
@@ -530,6 +580,13 @@ export function startup({ id, rootURI }: RootData): void {
         else Zotero.PreferencePanes.unregister(pane);
       })
       .catch((error) => Zotero.logError(error));
+    // Opening later main windows (including note editors) must never steal focus.
+    openAtStartup = reason === 1 && globalPreferences().read().openOnStartup;
+    // The first window can finish loading before Zotero starts active extensions.
+    if (openAtStartup) {
+      const window = Zotero.getMainWindow();
+      if (window) onMainWindowLoad({ window });
+    }
     void Zotero.initializationPromise
       .then(() => {
         if (registration === registered) guarded(startLibrarySync);
@@ -541,11 +598,28 @@ export function startup({ id, rootURI }: RootData): void {
   }
 }
 
+export function onMainWindowLoad({ window }: { window: Window }): void {
+  if (!openAtStartup || !isMain(window)) return;
+  openAtStartup = false;
+  const current = registration;
+  void Zotero.uiReadyPromise
+    .then(() => {
+      if (registration === current && !window.closed) return launch?.api.open({ window });
+    })
+    .catch((error) => {
+      if (registration === current) Zotero.logError(error);
+    });
+}
+
 export function onMainWindowUnload({ window }: { window: Window }): void {
+  notes?.unload(window);
   closeSession(window, false);
 }
 
 export function shutdown(): void {
+  openAtStartup = false;
+  notes?.dispose();
+  notes = undefined;
   launch?.dispose();
   launch = undefined;
   if (Zotero[PANE_MOUNT] === mountPreferencePane) delete Zotero[PANE_MOUNT];
@@ -564,4 +638,11 @@ export function shutdown(): void {
   const chrome = registration;
   registration = undefined;
   if (chrome) guarded(() => chrome.destruct());
+}
+
+// Zotero may uninstall a disabled extension or call both hooks for an active one.
+export async function uninstall(_data: RootData, reason: number): Promise<void> {
+  shutdown();
+  // Zotero also calls uninstall before replacing the extension during an update.
+  if (reason === ADDON_UNINSTALL) await removePageCache(Zotero);
 }

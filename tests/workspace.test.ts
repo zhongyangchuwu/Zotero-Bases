@@ -8,6 +8,7 @@ import type {
   Catalog,
   Column,
   ConfigChange,
+  LibraryScope,
   MutationResult,
   Preferences,
   Property,
@@ -17,6 +18,7 @@ import type {
   WorkspaceHost,
 } from '../src/contracts';
 import { createPropertyValidation } from '../src/data';
+import type { InspectorHost } from '../src/inspector-native';
 import { writeProperty } from '../src/extra';
 import {
   createGlobalPreferenceStore,
@@ -172,6 +174,13 @@ function fixture(
           const extra = writeProperty(entry.extra, property, change.value);
           if (extra === entry.extra) return entry;
           after = { ...entry, extra };
+        } else if (change.kind === 'collection') {
+          const collection = Number(change.scope.split('/').at(-1));
+          const memberships = new Set(entry.collectionIDs);
+          if (change.add) memberships.add(collection);
+          else memberships.delete(collection);
+          if (change.removeFrom) memberships.delete(Number(change.removeFrom.split('/').at(-1)));
+          after = { ...entry, collectionIDs: [...memberships] };
         } else {
           if (entry.tags.includes(change.tag) === change.add) return entry;
           const tags = change.add
@@ -323,6 +332,235 @@ async function scrollGrid(viewport: HTMLElement, top: number): Promise<void> {
 }
 
 describe('Zotero Bases workspace', () => {
+  it('keeps quick constraints temporary, even when saved root filters match either condition', async () => {
+    const view: View = {
+      ...defaultView,
+      filterLogic: 'or',
+      filters: [
+        { column: 'title', operator: 'contains', value: 'alpha' },
+        { column: 'title', operator: 'contains', value: 'beta' },
+      ],
+    };
+    const { host } = fixture(
+      [
+        sample,
+        {
+          ...sample,
+          id: 2,
+          title: 'Beta',
+          pdf: false,
+          notesCount: '1',
+          tags: ['★★★★'],
+          extra: 'Status: Done',
+        },
+        { ...sample, id: 3, title: 'Gamma' },
+      ],
+      view,
+    );
+    const { root } = attach(host);
+    await settle();
+    click(root, 'Has PDF');
+    expect(rowIds(root)).toEqual([1]);
+    click(root, 'Quick filters');
+    expect(get(root, '.zb-quick-chips').hidden).toBe(true);
+    click(root, 'Clear quick filters');
+    click(root, 'Quick filters');
+    click(root, 'Rating ≥ 4');
+    expect(rowIds(root)).toEqual([2]);
+    expect(host.change).not.toHaveBeenCalled();
+    click(root, 'Clear quick filters');
+    click(root, 'Pin a tag or single-select value');
+    click(root, 'Status: Done');
+    click(root, 'Status: Done');
+    expect(rowIds(root)).toEqual([2]);
+    expect(active(host)).toEqual({
+      ...view,
+      quickFilters: [{ column: 'property:Status', operator: 'equals', value: 'Done' }],
+    });
+    click(root, 'Unpin · Status: Done');
+    expect(rowIds(root)).toEqual([1, 2]);
+    click(root, 'Pin a tag or single-select value');
+    click(root, '#reading');
+    click(root, '#reading');
+    expect(rowIds(root)).toEqual([1]);
+    expect(active(host).filters).toEqual(view.filters);
+  });
+
+  it('edits groups independently and removes unavailable rules without dropping good siblings', async () => {
+    const { host } = fixture([sample, { ...sample, id: 2, title: 'Beta', pdf: false }], {
+      ...defaultView,
+      filters: [{ column: 'title', operator: 'has', value: '' }],
+      filterGroups: [
+        {
+          logic: 'or',
+          filters: [
+            { column: 'property:Deleted', operator: 'has', value: '' },
+            { column: 'pdf', operator: 'equals', value: 'true' },
+          ],
+        },
+      ],
+    });
+    const { root } = attach(host);
+    await settle();
+    expect(rowIds(root)).toEqual([1]);
+    click(root, 'Remove unavailable filters');
+    expect(active(host).filterGroups?.[0]?.filters).toEqual([
+      { column: 'pdf', operator: 'equals', value: 'true' },
+    ]);
+    openTool(root, 'Filters');
+    get<HTMLButtonElement>(root, '[data-add-condition="0"]').click();
+    changeSelection(root, 'Filter field · 1.2', 'year');
+    expect(rowIds(root)).toEqual([1, 2]);
+    changeSelection(root, 'Match conditions · 1', 'and');
+    expect(rowIds(root)).toEqual([1]);
+    changeSelection(root, 'Filter field · 1.2', 'added');
+    changeSelection(root, 'Filter condition · 1.2', 'withinDays');
+    changeSelection(root, 'Filter value · 1.2', '90');
+    expect(active(host).filterGroups?.[0]?.filters[1]).toEqual({
+      column: 'added',
+      operator: 'withinDays',
+      value: '90',
+    });
+    click(root, 'Remove group · 1');
+    expect(rowIds(root)).toEqual([1, 2]);
+  });
+
+  it('uses live visible rows for PDF coverage and group statistics and ignores missing values', async () => {
+    const { host } = fixture(
+      [
+        sample,
+        { ...sample, id: 2, pdf: false, extra: 'Score: 0.3' },
+        { ...sample, id: 3, pdf: false, extra: '' },
+      ],
+      { ...defaultView, group: { column: 'year', direction: 'desc' } },
+    );
+    const { root } = attach(host);
+    await settle();
+    changeSelection(root, 'Statistics', 'mean:property:Score');
+    expect(get(root, '.zb-metrics').textContent).toBe('PDF 33% · Score Avg 0.2');
+    changeSelection(root, 'Statistics', 'sum:property:Score');
+    expect(get(root, '.zb-group-metrics').textContent).toBe('PDF 33% · Score Sum 0.4');
+    click(root, 'Has PDF');
+    expect(get(root, '.zb-group-metrics').textContent).toBe('PDF 100% · Score Sum 0.1');
+    openTool(root, 'Columns');
+    get<HTMLInputElement>(root, 'input[data-focus="property:Score"]').click();
+    expect(get(root, '.zb-metrics').textContent).toBe('PDF 100%');
+  });
+
+  it('inherits the scope, group, order and checked set across digest and gallery without a schema', async () => {
+    const view: View = {
+      ...defaultView,
+      scope: 'group',
+      group: { column: 'year', direction: 'asc' },
+      columns: ['title', 'year', 'pdf'],
+    };
+    const { host } = fixture(
+      [
+        { ...sample, abstract: 'Study details.' },
+        { ...sample, id: 2, title: 'Beta' },
+      ],
+      view,
+      [],
+    );
+    const { root } = attach(host);
+    await settle();
+    rowSelection(root, 1).click();
+    for (const layout of ['digest', 'gallery'] as const) {
+      openTool(root, 'View actions');
+      click(root, `Switch to ${layout} view`);
+      await settle();
+      expect(active(host)).toMatchObject({ ...view, layout });
+      expect(get<HTMLInputElement>(root, '.zb-reading [data-select-item="1"]').checked).toBe(true);
+      expect(get(root, '.zb-reading').textContent).toContain('2024');
+      if (layout === 'digest') {
+        expect(get(root, '.zb-reading').textContent).toContain('Study details.');
+        click(root, 'Abstracts');
+        expect(active(host).hideAbstracts).toBe(true);
+      } else {
+        click(root, 'Card size · L');
+        expect(active(host).gallerySize).toBe('L');
+      }
+    }
+    openTool(root, 'View actions');
+    click(root, 'Switch to table view');
+    expect(rowSelection(root, 1).checked).toBe(true);
+    expect(host.load).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes Ctrl+K and Cmd+K using pinyin initials, fuzzy English and real selected IDs, without stealing edits', async () => {
+    const { host } = fixture([sample, { ...sample, id: 2, title: 'Beta' }]);
+    await host.change({
+      kind: 'views',
+      active: 'default',
+      views: [defaultView, { ...defaultView, id: 'survey', name: '文献综述' }],
+    });
+    const { root } = attach(host);
+    await settle();
+    function command(text: string, modifier: KeyboardEventInit = { ctrlKey: true }) {
+      const surface = get(root, '.zb-workspace');
+      surface.focus();
+      expect(key(surface, 'k', modifier)).toBe(false);
+      const field = get<HTMLInputElement>(root, '.zb-command-input');
+      type(field, text);
+      key(field, 'Enter');
+    }
+    command('wxzs');
+    expect(active(host).id).toBe('survey');
+    command('gllry', { metaKey: true });
+    expect(active(host).layout).toBe('gallery');
+    command('table');
+    rowSelection(root, 2).click();
+    command('add tag');
+    const tagInput = get<HTMLInputElement>(root, '.zb-command-input');
+    type(tagInput, 'Synthesis');
+    key(tagInput, 'Enter');
+    rowSelection(root, 2).click();
+    rowSelection(root, 1).click();
+    command('add tag');
+    const secondTag = get<HTMLInputElement>(root, '.zb-command-input');
+    type(secondTag, 'Methods');
+    key(secondTag, 'Enter');
+    await settle();
+    expect(host.bulk).toHaveBeenCalledWith([2], { kind: 'tag', tag: 'Synthesis', add: true });
+    expect(cell(root, 'tags', 1).textContent).toContain('Methods');
+    expect(cell(root, 'tags', 2).textContent).toContain('Synthesis');
+    expect(cell(root, 'tags', 2).textContent).not.toContain('Methods');
+    openTool(root, 'Filters');
+    click(root, 'Add condition');
+    changeSelection(root, 'Filter condition · 1', 'contains');
+    const editor = get<HTMLInputElement>(root, 'input[aria-label="Filter value · 1"]');
+    editor.focus();
+    expect(key(editor, 'k', { ctrlKey: true })).toBe(true);
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it('exports filtered and sorted rows, not just the mounted viewport or checked rows', async () => {
+    const rows = Array.from({ length: 130 }, (_, index) => ({
+      ...sample,
+      id: index + 1,
+      title: `Paper ${String(index + 1).padStart(3, '0')}`,
+      pdf: index !== 1,
+    }));
+    const { host } = fixture(rows, {
+      ...defaultView,
+      columns: ['year', 'title'],
+      sorts: [{ column: 'title', direction: 'desc' }],
+    });
+    const copy = vi.fn();
+    const { root } = attach(host, { language: 'en', linkActions: { open: vi.fn(), copy } });
+    await settle();
+    click(root, 'Has PDF');
+    rowSelection(root, 130).click();
+    click(root, 'Export view');
+    click(root, 'Copy Markdown');
+    const output = copy.mock.calls[0]![0] as string;
+    expect(output).toContain('| Year | Title |');
+    expect(output.indexOf('Paper 130')).toBeLessThan(output.indexOf('Paper 001'));
+    expect(output).not.toContain('Paper 002');
+    expect(output.match(/Paper \d+/g)).toHaveLength(129);
+    expect(output).not.toContain(sample.creators);
+  });
+
   it('writes view controls immediately and keeps a focused filter input through settings notifications', async () => {
     const { host } = fixture([sample, { ...sample, id: 2, title: 'Beta' }]);
     const popOut = vi.fn();
@@ -1335,7 +1573,7 @@ describe('Zotero Bases workspace', () => {
     const { root, teardown } = attach(host);
     await settle();
     changeSelection(root, 'Row density', 'comfortable');
-    const gripSelector = '[role=separator][aria-label=\"Resize column · Title\"]';
+    const gripSelector = '[role=separator][aria-label="Resize column · Title"]';
     const grip = get(root, gripSelector);
     const pointer = (type: string, clientX: number) => {
       const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
@@ -1357,9 +1595,7 @@ describe('Zotero Bases workspace', () => {
     await settle();
     const restored = get(remount, gripSelector);
     expect(restored.getAttribute('aria-valuenow')).toBe(String(start + 85));
-    expect(get<HTMLSelectElement>(remount, '[aria-label=\"Row density\"]').value).toBe(
-      'comfortable',
-    );
+    expect(get<HTMLSelectElement>(remount, '[aria-label="Row density"]').value).toBe('comfortable');
     restored.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(restored.getAttribute('aria-valuenow')).toBe(String(start));
     expect(active(host).columnWidths?.title).toBeUndefined();
@@ -2136,5 +2372,338 @@ describe('Zotero Bases workspace', () => {
     expect(active(host)).toMatchObject({ name: '新建视图', layout: 'board' });
     expect(get(root, '.zb-board-card').ownerDocument).toBe(xml);
     expect(get(root, '.zb-board-card').namespaceURI).toBe(html);
+  });
+});
+
+describe('native library workspace', () => {
+  const first = {
+    ...sample,
+    libraryID: 1,
+    collectionIDs: [10],
+    itemType: 'journalArticle',
+    notesCount: '1',
+    attachmentsCount: '2',
+    filesWritable: true,
+  };
+  const second = { ...first, id: 2, title: 'Beta' };
+  const locked = { ...second, id: 3, title: 'Locked', writable: false, filesWritable: false };
+  const library: LibraryScope = {
+    id: 'user',
+    label: 'My Library',
+    name: 'My Library',
+    kind: 'library',
+    count: 3,
+    writable: true,
+    filesWritable: true,
+    libraryID: 1,
+  };
+  const source: LibraryScope = {
+    ...library,
+    id: 'user/10',
+    parent: 'user',
+    kind: 'collection',
+    collectionID: 10,
+    name: 'Queue',
+    label: 'Queue',
+  };
+  const target = {
+    ...source,
+    id: 'user/11',
+    collectionID: 11,
+    name: 'Reviewed',
+    label: 'Reviewed',
+    count: 0,
+  };
+  const trash: LibraryScope = {
+    ...library,
+    id: 'user/@trash',
+    parent: 'user',
+    kind: 'trash',
+    name: 'Trash',
+    label: 'Trash',
+    count: 1,
+  };
+  const navigation = [library, source, target, trash];
+  const view: View = {
+    ...defaultView,
+    scope: source.id,
+    columns: ['title', 'notesCount', 'attachmentsCount', 'property:Memo'],
+  };
+
+  async function mount(initial = view, rows: readonly Row[] = [first, second, locked]) {
+    const state = fixture(rows, initial);
+    const data = state.host.load;
+    const read: InspectorHost['read'] = async (id, section) => {
+      const item = rows.find((row) => row.id === id)!;
+      const rights = { writable: item.writable, filesWritable: !!item.filesWritable };
+      if (section === 'notes')
+        return {
+          ...rights,
+          section,
+          notes: [{ id: 21, title: 'Outline', preview: 'Methods', writable: true }],
+        };
+      if (section === 'attachments')
+        return {
+          ...rights,
+          section,
+          attachments: [
+            { id: 31, title: 'Full text', detail: 'Paper.pdf', kind: 'pdf', ...rights },
+          ],
+        };
+      return {
+        ...rights,
+        section,
+        type: 1,
+        types: [{ id: 1, label: 'Article' }],
+        creators: [],
+        roles: [],
+        fields: [{ key: 'title', label: 'Title', value: item.title, editable: true }],
+      };
+    };
+    const inspector = {
+      read: vi.fn(read),
+      setField: vi.fn(),
+      changeType: vi.fn(),
+      setCreators: vi.fn(),
+      newNote: vi.fn(),
+      openNote: vi.fn(),
+      trashNote: vi.fn(),
+      addAttachment: vi.fn(),
+      openAttachment: vi.fn(),
+      showFile: vi.fn(),
+      renameFile: vi.fn(),
+      trashAttachment: vi.fn(),
+      openLink: vi.fn(),
+    };
+    const summary = { changed: 1, readOnly: 0, skipped: 0 };
+    const lifecycle = {
+      create: vi.fn(async () => first.id),
+      identify: vi.fn(async () => [second.id]),
+      importPDFs: vi.fn(async () => summary),
+      copy: vi.fn(async () => {}),
+      trash: vi.fn(async () => summary),
+      duplicate: vi.fn(async () => summary),
+      restore: vi.fn(async () => summary),
+      erase: vi.fn(async () => summary),
+    };
+    const load = vi.fn(async (scope: string) => ({ ...(await data(scope)), navigation }));
+    const host = {
+      ...state.host,
+      scopes: () => navigation,
+      load,
+      manageCollection: vi.fn(),
+      lifecycle,
+      inspector,
+    };
+    const screen = attach(host, {
+      language: 'en',
+      droppedFiles: () => ['/tmp/study.PDF', '/tmp/notes.txt'],
+    });
+    await settle();
+    return { ...state, host, ...screen };
+  }
+
+  function menu(anchor: HTMLElement) {
+    anchor.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 75, clientY: 25 }),
+    );
+  }
+
+  function action(root: ParentNode, id: string): HTMLButtonElement {
+    return get(root, `[data-action="${id}"]`);
+  }
+
+  function drag(files = false) {
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      get types() {
+        return files ? ['Files'] : [...data.keys()];
+      },
+      setData: (key: string, value: string) => data.set(key, value),
+      getData: (key: string) => data.get(key) ?? '',
+    };
+    return (node: HTMLElement, name: string, shiftKey = false) => {
+      const event = new MouseEvent(name, { bubbles: true, cancelable: true, shiftKey });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      node.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+  }
+
+  it.each(['table', 'board'] as const)(
+    'moves the checked %s rows to another collection without changing the lane',
+    async (layout) => {
+      const { root, host } = await mount({ ...view, layout });
+      const selector = layout === 'board' ? '.zb-board-card' : 'tr';
+      const row = get(root, `${selector}[data-item-id="1"]`);
+      for (const id of [1, 2]) get(root, `${selector} [data-select-item="${id}"]`).click();
+      expect(get(root, '.zb-floating').textContent).toContain('2 selected');
+      const dispatch = drag();
+      const node = get(root, '.zb-tree-item[data-scope="user/11"] .zb-tree-node');
+      dispatch(row, 'dragstart');
+      expect(dispatch(node, 'dragover', true)).toBe(true);
+      dispatch(node, 'drop', true);
+      await settle();
+      expect(host.bulk).toHaveBeenCalledWith([1, 2], {
+        kind: 'collection',
+        scope: target.id,
+        add: true,
+        removeFrom: source.id,
+      });
+      expect(host.setProperty).not.toHaveBeenCalled();
+      expect((await host.load(source.id)).rows.map((entry) => entry.collectionIDs)).toEqual([
+        [11],
+        [11],
+        [10],
+      ]);
+    },
+  );
+
+  it('keeps partial bulk success visible and supports removing a different membership', async () => {
+    const { root, host } = await mount();
+    selectAllInput(root).click();
+    action(root, 'bulk-collections').click();
+    const picker = get<HTMLSelectElement>(root, 'select[name="collection"]');
+    picker.value = target.id;
+    action(root, 'bulk-add-collection').click();
+    await settle();
+    expect(root.textContent).toContain('Updated 2 items; skipped 1 (1 read-only).');
+    expect((await host.load(source.id)).rows.map(({ collectionIDs }) => collectionIDs)).toEqual([
+      [10, 11],
+      [10, 11],
+      [10],
+    ]);
+    action(root, 'bulk-remove-collection').click();
+    await settle();
+    expect((await host.load(source.id)).rows.map(({ collectionIDs }) => collectionIDs)).toEqual([
+      [10],
+      [10],
+      [10],
+    ]);
+    click(root, 'Clear selection');
+    expect(root.querySelector('.zb-floating')).toBeNull();
+  });
+
+  it('selects without leaving Bases and opens the requested child from a count', async () => {
+    const { root, host } = await mount();
+    const title = get(cell(root, 'title', 2), '.zb-item-title');
+    title.click();
+    expect(key(title, 'i')).toBe(false);
+    await settle();
+    expect(get<HTMLInputElement>(root, '.zb-inspector input[data-field="title"]').value).toBe(
+      'Beta',
+    );
+    cell(root, 'notesCount').click();
+    await settle();
+    action(root, 'open-note').click();
+    await settle();
+    expect(host.inspector.openNote).toHaveBeenCalledWith(1, 21);
+    cell(root, 'attachmentsCount', 2).click();
+    await settle();
+    action(root, 'open-attachment').click();
+    await settle();
+    expect(host.inspector.openAttachment).toHaveBeenCalledWith(2, 31);
+    expect(host.openItem).not.toHaveBeenCalled();
+  });
+
+  it('targets only the context row unless it belongs to the checked set; input keys stay local', async () => {
+    const { root, host } = await mount();
+    rowSelection(root, 1).click();
+    rowSelection(root, 2).click();
+    menu(cell(root, 'title', 2));
+    action(root, 'citation').click();
+    menu(cell(root, 'title', 3));
+    action(root, 'bibliography').click();
+    key(cell(root, 'title'), 'C', { ctrlKey: true, shiftKey: true });
+    const search = get(root, '[role="searchbox"]');
+    search.focus();
+    expect(key(search, 'a', { ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(key(search, ' ')).toBe(true);
+    expect(host.lifecycle.copy.mock.calls).toEqual([
+      [[1, 2], 'citation'],
+      [[3], 'bibliography'],
+      [[1, 2], 'bibliography'],
+    ]);
+  });
+
+  it('keeps a menu on the same item through a reader update, but closes it if the item leaves', async () => {
+    const { root, host, setRows } = await mount();
+    menu(cell(root, 'title', 2));
+    setRows([first, { ...second, lastRead: '2025-04-02' }]);
+    await settle();
+    action(root, 'citation').click();
+    expect(host.lifecycle.copy).toHaveBeenCalledWith([2], 'citation');
+    menu(cell(root, 'title', 2));
+    setRows([first]);
+    await settle();
+    expect(root.querySelector('.zb-item-menu')).toBeNull();
+  });
+
+  it('disables both drag and destructive controls for read-only selections; trash requires a second action', async () => {
+    const { root, host } = await mount();
+    const row = get(root, 'tr[data-item-id="3"]');
+    expect(row.draggable).toBe(false);
+    expect(drag()(row, 'dragstart')).toBe(true);
+    menu(row);
+    for (const key of ['attach', 'note', 'collection', 'current', 'duplicate', 'trash'])
+      expect(action(root, key).disabled).toBe(true);
+    expect(root.querySelector('[data-action="erase"]')).toBeNull();
+    expect(host.lifecycle.trash).not.toHaveBeenCalled();
+    const deleted = await mount({ ...view, scope: trash.id }, [
+      { ...first, deleted: true, writable: false, canRestore: true },
+    ]);
+    menu(cell(deleted.root, 'title'));
+    expect(deleted.root.querySelector('[data-action="trash"]')).toBeNull();
+    action(deleted.root, 'erase').click();
+    action(deleted.root, 'cancel-erase').click();
+    expect(deleted.host.lifecycle.erase).not.toHaveBeenCalled();
+    menu(cell(deleted.root, 'title'));
+    action(deleted.root, 'erase').click();
+    action(deleted.root, 'confirm-erase').click();
+    expect(deleted.host.lifecycle.erase).toHaveBeenCalledWith([1], trash, true);
+  });
+
+  it('imports only dropped PDFs into the active collection and rejects drops on Trash', async () => {
+    const { root, host } = await mount();
+    const surface = get(root, '.zb-workspace');
+    const dispatch = drag(true);
+    dispatch(surface, 'dragover');
+    expect(get(root, '.zb-file-drop').hidden).toBe(false);
+    dispatch(surface, 'drop');
+    await settle();
+    expect(host.lifecycle.importPDFs).toHaveBeenCalledWith(source, ['/tmp/study.PDF']);
+    changeSelection(root, 'Scope', trash.id);
+    await settle();
+    expect(action(root, 'add-item').disabled).toBe(true);
+    dispatch(surface, 'drop');
+    expect(host.lifecycle.importPDFs).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces events and retains unchanged rows, search and folded groups on incremental updates', async () => {
+    const other = { ...second, year: '2023' };
+    const { root, host, notify, setRows } = await mount(
+      { ...view, group: { column: 'year', direction: 'asc' } },
+      [first, other],
+    );
+    const search = get<HTMLInputElement>(root, '[role="searchbox"]');
+    type(search, 'Wei Wang');
+    key(search, 'Enter');
+    await settle();
+    get(root, 'tr.zb-group button').click();
+    const retained = cell(root, 'title', 1);
+    const before = host.load.mock.calls.length;
+    notify('data');
+    setRows([
+      first,
+      { ...other, title: 'Changed in Zotero' },
+      { ...first, id: 4, title: 'New item' },
+    ]);
+    await settle();
+    expect(host.load.mock.calls.length).toBe(before + 1);
+    expect(cell(root, 'title', 1)).toBe(retained);
+    expect(search.value).toBe('Wei Wang');
+    expect(rowIds(root)).toEqual([1, 4]);
+    get(root, 'tr.zb-group button').click();
+    expect(cell(root, 'title', 2).textContent).toContain('Changed in Zotero');
   });
 });

@@ -8,12 +8,10 @@ import {
   VIEWS_PREF,
 } from '../src/config';
 import { createPropertyValidation, createWorkspaceHost } from '../src/data';
-import type { LibraryOwner, Prefs, ZoteroData } from '../src/data';
+import type { LibraryOwner, NativeItem as Item, Prefs, ZoteroData } from '../src/data';
 import type { AttachmentKind, Property, WorkspaceHost } from '../src/contracts';
 import { createGlobalPreferenceStore } from '../src/global-preferences';
 
-type Item = Awaited<ReturnType<ZoteroData['Items']['getAll']>>[number];
-type Collection = ReturnType<ZoteroData['Collections']['getByLibrary']>[number];
 type ItemDataTypes = Parameters<ZoteroData['Items']['loadDataTypes']>[1];
 type NativeObserver = Parameters<ZoteroData['Notifier']['registerObserver']>[0];
 
@@ -21,9 +19,12 @@ const journalArticle = 4;
 const book = 2;
 const software = 32;
 const conferencePaper = 33;
+const noteType = 1;
+const attachmentType = 14;
 const commonFields = [
   'title',
   'date',
+  'abstractNote',
   'citationKey',
   'DOI',
   'url',
@@ -54,6 +55,8 @@ const fieldsByType = new Map<number, readonly string[]>([
   [book, [...commonFields, ...archivedFields, 'publisher', 'edition', 'numPages', 'language']],
   [software, [...commonFields, ...archivedFields, 'company', 'seriesTitle']],
   [conferencePaper, [...commonFields, ...archivedFields, 'proceedingsTitle', 'publisher', 'pages']],
+  [noteType, ['title']],
+  [attachmentType, ['title', 'url']],
 ]);
 const baseFieldsByType = new Map<number, Readonly<Record<string, string>>>([
   [software, { publisher: 'company' }],
@@ -73,6 +76,10 @@ function nativeItem(
   libraryID: number,
   initialExtra = '',
   flags: {
+    key?: string;
+    inPublications?: boolean;
+    note?: boolean;
+    embedded?: boolean;
     deleted?: boolean;
     feed?: boolean;
     readOnly?: boolean;
@@ -96,22 +103,33 @@ function nativeItem(
   let extra = initialExtra;
   let onDisk = initialExtra;
   let tags = [{ tag: 'automatic', type: 1 }];
-  const itemTypeID = flags.typeID ?? journalArticle;
+  let collections = flags.trashedCollections
+    ? [...(flags.collections ?? []), ...flags.trashedCollections]
+    : (flags.collections ?? []);
+  let savedCollections = collections;
+  const itemTypeID =
+    flags.typeID ?? (flags.note ? noteType : flags.attachment ? attachmentType : journalArticle);
   const values: Readonly<Record<string, string>> = flags.fields ?? {
     date: '2025-00-00 2025',
     publicationTitle: 'Science',
   };
   const item = {
     id,
+    key: flags.key ?? `ITEM${id}`,
+    relatedItems: [] as string[],
     libraryID,
-    parentID: flags.parentID ?? false,
+    parentID: flags.parentID ?? (false as const),
+    inPublications: flags.inPublications ?? false,
     deleted: flags.deleted ?? false,
     isFeedItem: flags.feed ?? false,
     dateAdded: flags.dateAdded ?? '2026-05-24 20:52:26',
     dateModified: '2026-05-26 09:02:15',
     attachmentLastRead: flags.lastRead ?? (flags.parentID ? null : undefined),
     itemTypeID,
-    isRegularItem: () => flags.regular ?? !flags.attachment,
+    isRegularItem: () => flags.regular ?? (!flags.note && !flags.attachment),
+    isNote: () => !!flags.note,
+    isAttachment: () => !!flags.attachment,
+    isEmbeddedImageAttachment: () => !!flags.embedded,
     isEditable: () => !flags.readOnly,
     isPDFAttachment: () => flags.attachment === 'pdf',
     isEPUBAttachment: () => flags.attachment === 'epub',
@@ -137,6 +155,7 @@ function nativeItem(
     setField(_field: 'extra', value: string) {
       extra = value;
     },
+    getDisplayTitle: () => values.title ?? `Item ${id}`,
     getCreators: () => [{ firstName: 'Ada', lastName: 'Lovelace', fieldMode: 0 }],
     getTags: () => tags.slice(),
     addTag(tag: string) {
@@ -147,8 +166,11 @@ function nativeItem(
     },
     getCollections: (includeTrashed: boolean) =>
       includeTrashed
-        ? [...(flags.collections ?? []), ...(flags.trashedCollections ?? [])]
-        : (flags.collections ?? []),
+        ? [...collections]
+        : collections.filter((id) => !flags.trashedCollections?.includes(id)),
+    setCollections(ids: readonly number[]) {
+      collections = [...ids];
+    },
     getNotes: (includeTrashed: boolean) =>
       includeTrashed
         ? [...(flags.notes ?? []), ...(flags.trashedNotes ?? [])]
@@ -164,9 +186,11 @@ function nativeItem(
     saveTx: vi.fn(async () => {
       if (flags.fail) {
         extra = onDisk;
+        collections = savedCollections;
         throw new Error('Native save failed');
       }
       onDisk = extra;
+      savedCollections = collections;
     }),
     savedExtra: () => onDisk,
   } satisfies Item & { savedExtra: () => string };
@@ -178,23 +202,24 @@ function nativeCollection(
   libraryID: number,
   name: string,
   deleted = false,
-): Collection {
+  parentID: number | false = false,
+  key = `COL${id}`,
+) {
   return {
     id,
     libraryID,
     name,
     deleted,
-    key: `COL${id}`,
-    parentID: false,
-    loadDataType: async () => {},
-    getChildItems: () => [],
+    key,
+    parentID,
+    isEditable: () => true,
+    saveTx: vi.fn(async (_options?: { deleteItems: boolean }) => {}),
   };
 }
 
 function harness(
   items: readonly Item[] = [],
-  collectionItems: readonly Item[] = [],
-  additionalCollections: readonly Collection[] = [],
+  additionalCollections: readonly ReturnType<typeof nativeCollection>[] = [],
   raw = new Map([[SCHEMA_PREF, '[]']]),
 ) {
   const libraries = [
@@ -204,6 +229,7 @@ function harness(
       libraryTypeID: 0,
       name: 'My Library',
       editable: true,
+      filesEditable: true,
       archived: false,
     },
     {
@@ -212,6 +238,7 @@ function harness(
       libraryTypeID: 73,
       name: 'Shared',
       editable: true,
+      filesEditable: true,
       archived: false,
     },
     {
@@ -220,6 +247,7 @@ function harness(
       libraryTypeID: 74,
       name: 'Read only',
       editable: false,
+      filesEditable: false,
       archived: false,
     },
     {
@@ -228,6 +256,7 @@ function harness(
       libraryTypeID: 75,
       name: 'Archived',
       editable: true,
+      filesEditable: true,
       archived: true,
     },
     {
@@ -236,26 +265,26 @@ function harness(
       libraryTypeID: 76,
       name: 'Feed',
       editable: true,
+      filesEditable: true,
       archived: false,
     },
   ];
-  const child: Collection = {
-    id: 15,
-    libraryID: 8,
-    key: 'CHILD007',
-    parentID: 14,
-    deleted: false,
-    name: 'Child',
-    loadDataType: async () => {},
-    getChildItems: () => collectionItems,
-  };
-  const root: Collection = { ...child, id: 14, key: 'ROOT0007', parentID: false, name: 'Root' };
+  const child = nativeCollection(15, 8, 'Child', false, 14, 'CHILD007');
+  const root = nativeCollection(14, 8, 'Root', false, false, 'ROOT0007');
   const collections = [root, child, ...additionalCollections];
   const prefObservers = new Map<symbol, { key: string; listener: () => void }>();
   const nativeObservers = new Map<
     string,
     { observer: NativeObserver; types: string[]; priority: number | undefined }
   >();
+  let nextObserver = 0;
+  function emit(action: string, type: string, ids: readonly (string | number)[]) {
+    const observers = [...nativeObservers.values()].sort(
+      (a, b) => (a.priority ?? 100) - (b.priority ?? 100),
+    );
+    for (const { observer, types } of observers)
+      if (types.includes(type)) observer.notify(action, type, ids);
+  }
   const prefs: Prefs = {
     get: (key) => raw.get(key),
     set(key, value) {
@@ -273,7 +302,7 @@ function harness(
   };
   const byID = new Map(items.map((item) => [item.id, item]));
   const cachedAttachments = new Map<number, Item>();
-  for (const item of new Set([...items, ...collectionItems])) {
+  for (const item of items) {
     if (!item.isRegularItem()) continue;
     item.getItemLastRead = () => {
       let max: number | null = null;
@@ -303,6 +332,12 @@ function harness(
     ),
   );
   const getColors = vi.fn((_id: number) => new Map<string, { color: string; position: number }>());
+  const getAll = vi.fn(async (id: number, _topLevel: true, _deleted: false) =>
+    [...byID.values()].filter((item) => item.libraryID === id && !item.parentID && !item.deleted),
+  );
+  const getDeleted = vi.fn(async (id: number) =>
+    [...byID.values()].filter((item) => item.libraryID === id && item.deleted),
+  );
   const zotero: ZoteroData = {
     Libraries: {
       userLibraryID: 1,
@@ -310,8 +345,11 @@ function harness(
       get: (id) => libraries.find(({ libraryID }) => libraryID === id) ?? false,
     },
     Items: {
-      getAll: async (id) => items.filter((item) => item.libraryID === id && !item.parentID),
+      getAll,
+      getDeleted,
       getAsync,
+      getIDFromLibraryAndKey: (libraryID, key) =>
+        items.find((item) => item.libraryID === libraryID && item.key === key)?.id ?? false,
       loadDataTypes,
     },
     Collections: {
@@ -341,7 +379,14 @@ function harness(
     },
     ItemTypes: {
       getLocalizedString: () => 'Journal Article',
-      getName: (id) => (id === book ? 'book' : 'journalArticle'),
+      getName: (id) =>
+        id === noteType
+          ? 'note'
+          : id === attachmentType
+            ? 'attachment'
+            : id === book
+              ? 'book'
+              : 'journalArticle',
     },
     Utilities: {
       Internal: {
@@ -358,7 +403,7 @@ function harness(
     },
     Notifier: {
       registerObserver(observer, types, _name, priority) {
-        const id = String(nativeObservers.size);
+        const id = String(nextObserver++);
         nativeObservers.set(id, { observer, types, priority });
         return id;
       },
@@ -367,6 +412,29 @@ function harness(
       },
     },
   };
+  Object.assign(zotero, {
+    Collection: function (options: { name: string; libraryID: number; parentID?: number }) {
+      const collection = nativeCollection(
+        100 + collections.length,
+        options.libraryID,
+        options.name,
+        false,
+        options.parentID,
+      );
+      collection.saveTx.mockImplementation(async () => {
+        collections.push(collection);
+        emit('add', 'collection', [collection.id]);
+      });
+      return collection;
+    },
+  });
+  for (const collection of collections) {
+    collection.saveTx.mockImplementation(async (options) => {
+      if (collection.deleted && options?.deleteItems)
+        throw new Error('Collection deletion must not trash member items');
+      emit(collection.deleted ? 'trash' : 'modify', 'collection', [collection.id]);
+    });
+  }
   const owner = {
     ZoteroPane: {
       getSelectedLibraryIDs: () => [8],
@@ -381,19 +449,16 @@ function harness(
     owner,
     prefs,
     libraries,
+    byID,
+    getAll,
+    getDeleted,
     loadDataTypes,
     getAsyncCalls,
     getByLibrary,
     getColors,
     prefObservers,
     nativeObservers,
-    emit(action: string, type: string, ids: readonly (string | number)[]) {
-      const observers = [...nativeObservers.values()].sort(
-        (a, b) => (a.priority ?? 100) - (b.priority ?? 100),
-      );
-      for (const { observer, types } of observers)
-        if (types.includes(type)) observer.notify(action, type, ids);
-    },
+    emit,
     get host() {
       return (host ??= createWorkspaceHost(zotero, prefs, owner));
     },
@@ -415,10 +480,10 @@ describe('Zotero Bases host', () => {
     'seeds the resolved language %s with Zotero locale %s without writing any items',
     async (choice, locale, tableName, stageKey, ratingKey, codeKey) => {
       const before = 'DOI: preserve\r\nFree text';
-      const item = nativeItem(1, 8, before);
+      const item = nativeItem(1, 8, before, { collections: [15] });
       const setField = vi.spyOn(item, 'setField');
       const raw = new Map<string, string>();
-      const { zotero, owner, prefs } = harness([item], [item], [], raw);
+      const { zotero, owner, prefs } = harness([item], [], raw);
       const global = createGlobalPreferenceStore(prefs);
       global.set('language', choice);
       global.set('defaultDensity', 'wrap');
@@ -452,7 +517,7 @@ describe('Zotero Bases host', () => {
       const item = nativeItem(1, 1, originalExtra);
       const setField = vi.spyOn(item, 'setField');
       const raw = new Map<string, string>();
-      const { zotero, owner, prefs } = harness([item], [], [], raw);
+      const { zotero, owner, prefs } = harness([item], [], raw);
       const { validate } = createPropertyValidation(zotero);
       const snapshot = {
         schema: [],
@@ -500,15 +565,16 @@ describe('Zotero Bases host', () => {
 
   it('uses native scope identifiers and loads a global native tag catalog independent of rows', async () => {
     const pdf = nativeItem(3, 8, '', { parentID: 1, attachment: 'pdf' });
-    const paper = nativeItem(1, 8, 'Reading Stage: To Read', { attachments: [3], best: pdf });
+    const paper = nativeItem(1, 8, 'Reading Stage: To Read', {
+      attachments: [3],
+      best: pdf,
+      collections: [15],
+    });
     const trashed = nativeItem(2, 8, '', { deleted: true });
     const feed = nativeItem(5, 8, '', { feed: true });
-    const note = nativeItem(6, 8, '', { regular: false });
+    const annotation = nativeItem(6, 8, '', { regular: false });
     const archived = nativeItem(4, 10);
-    const { host } = harness(
-      [paper, trashed, pdf, feed, note, archived],
-      [paper, trashed, feed, note],
-    );
+    const { host } = harness([paper, trashed, pdf, feed, annotation, archived]);
     expect(host.initialScope()).toBe('group:73/CHILD007');
     expect(host.settings().views[0]?.scope).toBe('group:73/CHILD007');
     expect(host.scopes()).toContainEqual({
@@ -545,9 +611,9 @@ describe('Zotero Bases host', () => {
 
   it('copies native tag colors once per represented library and refreshes after the native cache', async () => {
     const personal = nativeItem(1, 1);
-    const groupA = nativeItem(2, 8);
-    const groupB = nativeItem(3, 8);
-    const { host, getColors, zotero, emit } = harness([personal, groupA, groupB], [groupA, groupB]);
+    const groupA = nativeItem(2, 8, '', { collections: [15] });
+    const groupB = nativeItem(3, 8, '', { collections: [15] });
+    const { host, getColors, zotero, emit } = harness([personal, groupA, groupB]);
     const groupColor = { color: '#A1B2C3', position: 0 };
     const group = new Map([
       ['Cafe\u0301', groupColor],
@@ -559,7 +625,7 @@ describe('Zotero Bases host', () => {
     getColors.mockImplementation((id) => (id === 8 ? group : user));
 
     const initial = await host.load('group:73/CHILD007');
-    expect(getColors.mock.calls).toEqual([[8]]);
+    expect(getColors.mock.calls).toEqual([[1], [8]]);
     const copied = initial.rows[0]?.nativeTagColors;
     expect(copied).toEqual(
       new Map([
@@ -598,6 +664,32 @@ describe('Zotero Bases host', () => {
     const updated = await host.load('group:73/CHILD007');
     expect(updated.rows[0]?.nativeTagColors?.get('Café')).toBe('#CCDD00');
     stop();
+  });
+
+  it('projects digest and gallery data and replaces only exact star tags in one native save', async () => {
+    const paper = nativeItem(1, 1, 'Citation Key: stable', {
+      fields: { abstractNote: 'Full abstract' },
+      attachments: [2],
+    });
+    paper.addTag('★★');
+    paper.addTag('★ important');
+    const locked = nativeItem(3, 1, '', { readOnly: true });
+    const pdf = nativeItem(2, 1, '', { parentID: 1, attachment: 'pdf' });
+    const { host } = harness([paper, pdf, locked]);
+    const saved = vi.spyOn(paper, 'saveTx');
+    expect((await host.load('user')).rows.find((row) => row.id === 1)).toMatchObject({
+      abstract: 'Full abstract',
+      pdfID: 2,
+    });
+    await host.setStarTag!(1, 5);
+    await host.setStarTag!(1, 5);
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(paper.getTags().map(({ tag }) => tag)).toEqual(['automatic', '★ important', '★★★★★']);
+    expect(paper.getField('extra')).toBe('Citation Key: stable');
+    await host.setStarTag!(1, 0);
+    expect(paper.getTags().map(({ tag }) => tag)).toEqual(['automatic', '★ important']);
+    await expect(host.setStarTag!(3, 4)).rejects.toThrow();
+    expect(locked.getTags()).toEqual([{ tag: 'automatic', type: 1 }]);
   });
 
   it('loads 322 Zotero rows in batches with type-valid bibliographic fields and cached child metadata', async () => {
@@ -667,7 +759,6 @@ describe('Zotero Bases host', () => {
     const candidates = [paper, volume, program, proceedings, ...ordinary];
     const { host, loadDataTypes, getAsyncCalls, getByLibrary } = harness(
       [...candidates, pdf, snapshot, trashedPDF],
-      [],
       [
         nativeCollection(21, 1, 'Zeta'),
         nativeCollection(22, 1, 'Alpha'),
@@ -700,12 +791,14 @@ describe('Zotero Bases host', () => {
     expect(catalog.rows).toHaveLength(322);
     expect(new Set(catalog.rows.map(({ id }) => id)).size).toBe(322);
     expect(loadDataTypes).toHaveBeenCalledTimes(1);
-    expect(loadDataTypes.mock.calls[0]?.[0]).toHaveLength(candidates.length);
+    expect(loadDataTypes.mock.calls[0]?.[0]).toHaveLength(candidates.length + 1);
     expect(loaded).toEqual(new Set(['itemData', 'creators', 'tags', 'childItems', 'collections']));
     expect(getAsyncCalls).toEqual([[500, 501]]);
     expect(getByLibrary.mock.calls).toEqual([
       [1, true, false],
       [8, true, false],
+      [9, true, false],
+      [10, true, false],
     ]);
     expect(catalog.collections).toEqual(
       new Set(['Alpha', 'Zeta', 'Child', 'Root', 'Empty Collection']),
@@ -784,7 +877,7 @@ describe('Zotero Bases host', () => {
 
   it('invalidates memberships and changed last-read timestamps after the native read observer', async () => {
     const memberships: number[] = [];
-    const pdf = nativeItem(2, 8, '', { parentID: 1, attachment: 'pdf' });
+    const pdf = nativeItem(2, 8, '', { key: 'ABCD1234', parentID: 1, attachment: 'pdf' });
     const paper = nativeItem(1, 8, '', { attachments: [2], collections: memberships });
     const { host, emit, nativeObservers, getAsyncCalls } = harness([paper, pdf]);
     expect((await host.load('group:73')).rows[0]).toMatchObject({ collections: [], lastRead: '' });
@@ -825,6 +918,316 @@ describe('Zotero Bases host', () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith('data');
     expect((await host.load('group:73')).rows[0]?.lastRead).toBe('');
     stop();
+  });
+
+  it('keeps collection, unfiled and trash rows consistent, including standalone documents', async () => {
+    const paper = nativeItem(1, 8, '', { collections: [15] });
+    const deletedPaper = nativeItem(2, 8, '', { deleted: true, collections: [15] });
+    const childNote = nativeItem(3, 8, '', { parentID: 1, note: true, deleted: true });
+    const childPDF = nativeItem(4, 8, '', {
+      parentID: 1,
+      attachment: 'pdf',
+      deleted: true,
+      readOnly: true,
+    });
+    const subsumed = nativeItem(5, 8, '', { parentID: 2, note: true, deleted: true });
+    const carrier = nativeItem(6, 8, 'Zotero Bases Sync: v1', { deleted: true });
+    const hiddenChild = nativeItem(7, 8, '', { parentID: 6, attachment: 'pdf', deleted: true });
+    const hiddenImage = nativeItem(8, 8, '', { attachment: 'file', embedded: true, deleted: true });
+    const unrecognized = nativeItem(9, 1, '', { attachment: 'pdf' });
+    const standaloneNote = nativeItem(10, 1, '', { note: true, collections: [20] });
+    const publication = nativeItem(11, 1, '', { inPublications: true });
+    const locked = nativeItem(12, 9, '', { deleted: true });
+    const archived = nativeItem(13, 10, '', { deleted: true });
+    const { host, owner, libraries } = harness(
+      [
+        paper,
+        deletedPaper,
+        childNote,
+        childPDF,
+        subsumed,
+        carrier,
+        hiddenChild,
+        hiddenImage,
+        unrecognized,
+        standaloneNote,
+        publication,
+        locked,
+        archived,
+      ],
+      [nativeCollection(20, 1, 'Retired', true)],
+    );
+    libraries[1]!.filesEditable = false;
+    const stop = host.subscribe(() => {});
+    try {
+      const all = await host.load('all');
+      expect(all.rows.map(({ id }) => id)).toEqual([9, 10, 11, 1]);
+      expect(all.rows.find(({ id }) => id === paper.id)).toMatchObject({
+        libraryID: 8,
+        collectionIDs: [15],
+        writable: true,
+        filesWritable: false,
+      });
+      expect(all.navigation).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'all', count: 4 }),
+          expect.objectContaining({ id: 'user', count: 3 }),
+          expect.objectContaining({ id: 'user/@unfiled', parent: 'user', count: 2 }),
+          expect.objectContaining({ id: 'group:73/ROOT0007', parent: 'group:73', count: 0 }),
+          expect.objectContaining({
+            id: 'group:73/CHILD007',
+            parent: 'group:73/ROOT0007',
+            count: 1,
+            filesWritable: false,
+          }),
+          expect.objectContaining({ id: 'group:73/@trash', count: 3 }),
+          expect.objectContaining({ id: 'group:74/@trash', count: 1, writable: false }),
+          expect.objectContaining({
+            id: 'group:75',
+            count: 0,
+            writable: false,
+            filesWritable: false,
+          }),
+        ]),
+      );
+      const unfiled = await host.load('user/@unfiled');
+      expect(unfiled.rows).toMatchObject([
+        { id: 9, itemType: 'attachment', pdf: true, filesWritable: true },
+        { id: 10, itemType: 'note', collectionIDs: [], extra: '' },
+      ]);
+      expect((await host.load('group:73/CHILD007')).rows.map(({ id }) => id)).toEqual([1]);
+      expect((await host.load('group:73/@trash')).rows).toMatchObject([
+        { id: 2, deleted: true, writable: false, canRestore: true },
+        { id: 3, itemType: 'note', deleted: true, writable: false, canRestore: true },
+        { id: 4, itemType: 'attachment', deleted: true, writable: false, canRestore: false },
+      ]);
+      expect((await host.load('group:74/@trash')).rows).toMatchObject([
+        { id: 12, canRestore: false },
+      ]);
+      expect((await host.load('group:75/@trash')).rows).toMatchObject([
+        { id: 13, canRestore: false },
+      ]);
+      await host.openItem(unrecognized.id, 'attachment');
+      expect(owner.ZoteroPane.viewAttachment).toHaveBeenCalledExactlyOnceWith(unrecognized.id);
+      await host.changeTag(standaloneNote.id, 'standalone', true);
+      expect(standaloneNote.getTags()).toContainEqual({ tag: 'standalone', type: 0 });
+      await host.change({ kind: 'define', property: stage });
+      await expect(host.setProperty(standaloneNote.id, stage.key, ['Done'])).rejects.toThrow();
+    } finally {
+      stop();
+    }
+  });
+
+  it('updates edited, reparented and erased items without rediscovering the library or replacing unrelated rows', async () => {
+    const firstAttachments = [4];
+    const secondAttachments: number[] = [];
+    const first = nativeItem(1, 1, '', { attachments: firstAttachments });
+    const second = nativeItem(2, 1, '', { attachments: secondAttachments });
+    const untouched = nativeItem(3, 1);
+    const pdf = nativeItem(4, 1, '', { parentID: 1, attachment: 'pdf' });
+    const { host, zotero, byID, emit, getAll, getDeleted } = harness([
+      first,
+      second,
+      untouched,
+      pdf,
+    ]);
+    const stop = host.subscribe(() => {});
+    try {
+      const initial = await host.load('user');
+      getAll.mockClear();
+      getDeleted.mockClear();
+      vi.spyOn(zotero.Tags, 'getAll').mockImplementation((id) =>
+        id === 1 ? [{ tag: 'reviewed' }] : [],
+      );
+      first.setField('extra', 'New information');
+      first.addTag('reviewed');
+      emit('modify', 'item', [first.id]);
+      emit('add', 'item-tag', [`${first.id}-42`]);
+      const edited = await host.load('user', { incremental: true });
+      expect(edited.rows[0]).toMatchObject({
+        extra: 'New information',
+        tags: ['automatic', 'reviewed'],
+      });
+      expect(edited.tags.has('reviewed')).toBe(true);
+      expect(edited.rows[1]).toBe(initial.rows[1]);
+      expect(edited.rows[2]).toBe(initial.rows[2]);
+      expect((await host.load('user', { incremental: true })).rows[0]).toBe(edited.rows[0]);
+
+      firstAttachments.length = 0;
+      secondAttachments.push(pdf.id);
+      pdf.parentID = second.id;
+      emit('modify', 'item', [pdf.id]);
+      const moved = await host.load('user');
+      expect(moved.rows.map(({ pdf, attachmentsCount }) => [pdf, attachmentsCount])).toEqual([
+        [false, '0'],
+        [true, '1'],
+        [false, '0'],
+      ]);
+      expect(moved.rows[2]).toBe(initial.rows[2]);
+
+      secondAttachments.length = 0;
+      byID.delete(pdf.id);
+      emit('delete', 'item', [pdf.id]);
+      const erased = await host.load('user');
+      expect(erased.rows[1]).toMatchObject({ pdf: false, attachmentsCount: '0' });
+      expect(erased.rows[0]).toBe(moved.rows[0]);
+      expect(getAll).not.toHaveBeenCalled();
+      expect(getDeleted).not.toHaveBeenCalled();
+      first.setField('extra', 'Manual refresh');
+      expect((await host.load('user')).rows[0]?.extra).toBe('Manual refresh');
+    } finally {
+      stop();
+    }
+  });
+
+  it('retains native events that arrive while an incremental catalog is loading', async () => {
+    const first = nativeItem(1, 1);
+    const second = nativeItem(2, 1);
+    const { host, emit, getAll, loadDataTypes } = harness([first, second]);
+    const stop = host.subscribe(() => {});
+    try {
+      const original = await host.load('user');
+      getAll.mockClear();
+      const started = new Promise<() => void>((resolve) => {
+        loadDataTypes.mockImplementationOnce(() => new Promise<void>((resume) => resolve(resume)));
+      });
+      first.setField('extra', 'First event');
+      emit('modify', 'item', [first.id]);
+      const loading = host.load('user', { incremental: true });
+      const resume = await started;
+      second.setField('extra', 'Second event');
+      emit('modify', 'item', [second.id]);
+      const subsequent = host.load('user', { incremental: true });
+      resume();
+      const initial = await loading;
+      expect(initial.rows[0]?.extra).toBe('First event');
+      expect(initial.rows[1]).toBe(original.rows[1]);
+      const updated = await subsequent;
+      expect(updated.rows[0]).toBe(initial.rows[0]);
+      expect(updated.rows[1]?.extra).toBe('Second event');
+      expect(getAll).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('updates child visibility and trash counts on parent trash and restore notifications', async () => {
+    const parent = nativeItem(1, 1, '', { trashedNotes: [2] });
+    const note = nativeItem(2, 1, '', { parentID: 1, note: true, deleted: true });
+    const { host, emit, getAll, getDeleted } = harness([parent, note]);
+    const stop = host.subscribe(() => {});
+    try {
+      expect((await host.load('user/@trash')).rows.map(({ id }) => id)).toEqual([2]);
+      getAll.mockClear();
+      getDeleted.mockClear();
+      parent.deleted = true;
+      emit('trash', 'item', [parent.id]);
+      expect((await host.load('user/@trash')).rows.map(({ id }) => id)).toEqual([1]);
+      parent.deleted = false;
+      emit('modify', 'item', [parent.id]);
+      const restored = await host.load('user/@trash');
+      expect(restored.rows.map(({ id }) => id)).toEqual([2]);
+      expect(restored.navigation).toContainEqual(
+        expect.objectContaining({ id: 'user/@trash', count: 1 }),
+      );
+      note.deleted = false;
+      emit('modify', 'item', [note.id]);
+      expect((await host.load('user/@trash')).rows).toEqual([]);
+      expect(getAll).not.toHaveBeenCalled();
+      expect(getDeleted).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('creates and renames nested collections and removes their memberships without trashing items', async () => {
+    const item = nativeItem(1, 8, '', { collections: [15] });
+    const untouched = nativeItem(2, 8);
+    const { host, getAll } = harness([item, untouched]);
+    const stop = host.subscribe(() => {});
+    const child = 'group:73/CHILD007';
+    try {
+      const before = await host.load('group:73');
+      getAll.mockClear();
+      const nested = await host.manageCollection!({
+        kind: 'create',
+        parent: child,
+        name: 'Nested',
+      });
+      await expect(
+        host.manageCollection!({ kind: 'rename', scope: child, name: 'Renamed' }),
+      ).resolves.toBe(child);
+      const renamed = await host.load('group:73');
+      expect(renamed.navigation).toContainEqual(
+        expect.objectContaining({
+          id: nested,
+          parent: child,
+          label: 'Shared / Root / Renamed / Nested',
+          count: 0,
+        }),
+      );
+      expect(renamed.rows[0]?.collections).toEqual(['Renamed']);
+      expect(renamed.rows[1]).toBe(before.rows[1]);
+      await expect(host.manageCollection!({ kind: 'delete', scope: child })).resolves.toBe(
+        'group:73/ROOT0007',
+      );
+      const unfiled = await host.load('group:73/@unfiled');
+      expect(new Set(unfiled.rows.map(({ id }) => id))).toEqual(new Set([1, 2]));
+      expect(unfiled.rows.find(({ id }) => id === item.id)).toMatchObject({
+        deleted: false,
+        collectionIDs: [],
+      });
+      expect(host.scopes().some(({ id }) => id === child || id === nested)).toBe(false);
+      expect(getAll).not.toHaveBeenCalled();
+      await expect(
+        host.manageCollection!({ kind: 'create', parent: 'group:74', name: 'Locked' }),
+      ).rejects.toThrow('read-only');
+      await expect(
+        host.manageCollection!({ kind: 'create', parent: 'user/@trash', name: 'Invalid' }),
+      ).rejects.toThrow();
+    } finally {
+      stop();
+    }
+  });
+
+  it('moves unique items atomically, preserving other memberships and reporting partial failures', async () => {
+    const first = nativeItem(1, 8, '', { collections: [14, 15], trashedCollections: [20] });
+    const pdf = nativeItem(2, 8, '', { attachment: 'pdf', collections: [15] });
+    const locked = nativeItem(3, 8, '', { readOnly: true, collections: [15] });
+    const failed = nativeItem(4, 8, '', { fail: true, collections: [15] });
+    const foreign = nativeItem(5, 1);
+    const carrier = nativeItem(6, 8, 'Zotero Bases Sync: v1', { collections: [15] });
+    const { host, zotero } = harness(
+      [first, pdf, locked, failed, foreign, carrier],
+      [nativeCollection(20, 8, 'Retired', true)],
+    );
+    const target = 'group:73/ROOT0007';
+    await expect(
+      host.bulk([1, 1, 2, 3, 4, 5, 6], {
+        kind: 'collection',
+        scope: target,
+        add: true,
+        removeFrom: 'group:73/CHILD007',
+      }),
+    ).resolves.toEqual({ changed: 2, skipped: 4, readOnly: 1 });
+    expect(first.getCollections(true)).toEqual([14, 20]);
+    expect(first.saveTx).toHaveBeenCalledTimes(1);
+    expect(pdf.getCollections(true)).toEqual([14]);
+    expect(locked.getCollections(true)).toEqual([15]);
+    expect(failed.getCollections(true)).toEqual([15]);
+    expect(foreign.getCollections(true)).toEqual([]);
+    expect(carrier.getCollections(true)).toEqual([15]);
+    await expect(
+      host.bulk([1], { kind: 'collection', scope: target, add: false }),
+    ).resolves.toEqual({ changed: 1, skipped: 0, readOnly: 0 });
+    expect(first.getCollections(true)).toEqual([20]);
+    vi.spyOn(zotero.Collections, 'getByLibraryAndKeyAsync').mockResolvedValue(
+      nativeCollection(99, 1, 'Foreign', false, false, 'ROOT0007'),
+    );
+    await expect(host.bulk([1], { kind: 'collection', scope: target, add: true })).resolves.toEqual(
+      { changed: 0, skipped: 1, readOnly: 0 },
+    );
+    expect(first.getCollections(true)).toEqual([20]);
   });
 
   it('writes literal Extra using the latest schema, preserves unrelated data and never authorizes a reserved key', async () => {
@@ -1063,9 +1466,11 @@ describe('Zotero Bases host', () => {
   });
 
   it('excludes sync carriers only after item data is loaded, including mutations and cleanup', async () => {
-    const carrier = nativeItem(1, 1, 'Zotero Bases Sync: v1\nReading Stage: To Read');
-    const paper = nativeItem(2, 1, 'Reading Stage: To Read');
-    const { host, loadDataTypes } = harness([carrier, paper], [carrier, paper]);
+    const carrier = nativeItem(1, 8, 'Zotero Bases Sync: v1\nReading Stage: To Read', {
+      collections: [15],
+    });
+    const paper = nativeItem(2, 8, 'Reading Stage: To Read', { collections: [15] });
+    const { host, loadDataTypes } = harness([carrier, paper]);
     const loaded = new Set<number>();
     const getField = carrier.getField;
     vi.spyOn(carrier, 'getField').mockImplementation((field) => {
@@ -1356,25 +1761,52 @@ describe('Zotero Bases host', () => {
     const paper = nativeItem(1, 1, '', { attachments: [pdf.id], best: pdf });
     const epub = nativeItem(20, 8, '', { parentID: 2, attachment: 'epub' });
     const ebook = nativeItem(2, 8, '', { attachments: [epub.id] });
-    const { host, owner, zotero } = harness([paper, pdf, ebook, epub]);
+    const { host, owner, getAll } = harness([paper, pdf, ebook, epub]);
     let release!: (items: Item[]) => void;
     const delayed = new Promise<Item[]>((resolve) => {
       release = resolve;
     });
-    const getAll = zotero.Items.getAll;
-    vi.spyOn(zotero.Items, 'getAll').mockImplementation((id, topLevel, deleted) =>
-      id === 1 ? delayed : getAll(id, topLevel, deleted),
-    );
-
+    getAll.mockImplementationOnce(() => delayed);
+    const stop = host.subscribe(() => {});
     const older = host.load('user');
-    expect((await host.load('group:73')).rows[0]?.attachment).toBe('epub');
+    const newer = host.load('group:73');
     release([paper]);
-    await older;
+    expect((await older).rows[0]?.attachment).toBe('pdf');
+    expect((await newer).rows[0]?.attachment).toBe('epub');
     await host.openItem(ebook.id, 'attachment');
-    await host.openItem(paper.id, 'attachment');
     expect(ebook.getBestAttachment).not.toHaveBeenCalled();
+    // The index covers both libraries until the last workspace releases it.
+    stop();
+    await host.openItem(paper.id, 'attachment');
     expect(paper.getBestAttachment).toHaveBeenCalledTimes(1);
     expect(owner.ZoteroPane.viewAttachment.mock.calls).toEqual([[20], [10]]);
+  });
+
+  it('does not repopulate the attachment cache after the last subscription closes mid-load', async () => {
+    const pdf = nativeItem(10, 1, '', { parentID: 1, attachment: 'pdf' });
+    const paper = nativeItem(1, 1, '', { attachments: [pdf.id], best: pdf });
+    const { host, owner, getAll } = harness([paper, pdf]);
+    let begin!: () => void;
+    const started = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    let release!: (items: Item[]) => void;
+    const delayed = new Promise<Item[]>((resolve) => {
+      release = resolve;
+    });
+    getAll.mockImplementationOnce(() => {
+      begin();
+      return delayed;
+    });
+    const stop = host.subscribe(() => {});
+    const inFlight = host.load('user');
+    await started;
+    stop();
+    release([paper]);
+    await inFlight;
+    await host.openItem(paper.id, 'attachment');
+    expect(paper.getBestAttachment).toHaveBeenCalledTimes(1);
+    expect(owner.ZoteroPane.viewAttachment).toHaveBeenCalledExactlyOnceWith(pdf.id);
   });
 
   it('opens the native best PDF or locates the regular item and detaches all observers', async () => {

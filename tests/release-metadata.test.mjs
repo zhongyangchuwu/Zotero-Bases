@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { createUpdateFeed } from '../tools/release-metadata.mjs';
+import {
+  compareReleaseVersions,
+  createUpdateFeed,
+  releaseManifest,
+  releaseTargets,
+} from '../tools/release-metadata.mjs';
 
 const id = 'bases@example.test';
 const releases = 'https://github.com/zhongyangchuwu/Zotero-Bases/releases';
+const betaURL =
+  'https://raw.githubusercontent.com/zhongyangchuwu/Zotero-Bases/update-feeds/updates-beta.json';
 const zotero = {
   id,
   update_url: `${releases}/latest/download/updates.json`,
@@ -20,7 +27,7 @@ describe('Zotero update feed', () => {
           updates: [
             {
               version: '0.2.0',
-              update_link: `${releases}/download/v0.2.0/zotero-bases.xpi`,
+              update_link: `${releases}/download/v0.2.0/zotero-bases-0.2.0.xpi`,
               update_hash:
                 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
               applications: {
@@ -44,10 +51,40 @@ describe('Zotero update feed', () => {
     ).toThrow(/update_url/u);
   });
 
-  it.each(['0.2.0-beta.1', '0.02.0', '0.2.0/other'])(
-    'does not advertise %s as a stable release',
+  it.each(['0.2.0-beta.1', '0.2.0-rc.1'])('publishes %s only to Beta', (version) => {
+    const [target] = releaseTargets(version);
+    expect(releaseTargets(version).map(({ feed }) => feed)).toEqual(['updates-beta.json']);
+    const packed = releaseManifest(manifest, version, target);
+    expect(packed.applications.zotero.update_url).toBe(betaURL);
+    expect(createUpdateFeed(packed, bytes).addons[id].updates[0]).toMatchObject({
+      version,
+      update_link: `${releases}/download/v${version}/zotero-bases-${version}.xpi`,
+    });
+    expect(() => createUpdateFeed({ ...manifest, version }, bytes)).toThrow(/update_url/u);
+  });
+
+  it('keeps stable and Beta clients on their channel after updating to the same final version', () => {
+    const version = '0.2.0';
+    const [stable, beta] = releaseTargets(version);
+    expect(stable.feed).toBe('updates.json');
+    expect(beta.feed).toBe('updates-beta.json');
+    const packed = releaseManifest(manifest, version, beta);
+    expect(packed.applications.zotero.update_url).toBe(betaURL);
+    expect(createUpdateFeed(packed, bytes).addons[id].updates[0].update_link).toBe(
+      `${releases}/download/v${version}/zotero-bases-${version}-beta-channel.xpi`,
+    );
+  });
+
+  it.each(['0.02.0', '0.2.0/other', '0.2.0-alpha.1'])(
+    'rejects an unsupported release version: %s',
     (version) => {
-      expect(() => createUpdateFeed({ ...manifest, version }, bytes)).toThrow(/stable version/u);
+      expect(() => releaseTargets(version)).toThrow(/release version/u);
     },
   );
+
+  it('prevents out-of-order tags from rolling back either channel', () => {
+    const order = ['0.2.0-beta.2', '0.2.0-beta.10', '0.2.0-rc.1', '0.2.0', '0.2.1-beta.1'];
+    expect([...order].reverse().sort(compareReleaseVersions)).toEqual(order);
+    expect(compareReleaseVersions('0.2.0', '0.2.0')).toBe(0);
+  });
 });
