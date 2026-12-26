@@ -1,0 +1,19 @@
+{
+  "addons": {
+    "zotero-bases@zhongyangchuwu.github.io": {
+      "updates": [
+        {
+          "version": "0.7.0-beta",
+          "update_link": "https://github.com/zhongyangchuwu/Zotero-Bases/releases/download/v0.7.0-beta/zotero-bases-0.7.0-beta.xpi",
+          "update_hash": "sha256:0fc2caa133fa784e0aa01ea861cba2df31d6f9956908de5ac1a79587eb0295ca",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "11.0",
+              "strict_max_version": "11.*"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
