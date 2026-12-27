@@ -5,8 +5,10 @@ Zotero Bases 是独立的 Zotero 11 插件。通过 **工具 → Zotero Bases** 
 - 用表格、看板、摘要流或 PDF 首页画廊浏览文献。左侧管理文库和嵌套分类，右侧编辑原生字段、查看笔记和附件。无需先创建自定义属性。
 - 按标识符添加文献、拖入 PDF、批量归类或打标签，右键复制引用、移至回收站或还原条目。
 - 为不同阅读任务保存视图；每个视图记住范围、列、筛选、排序与分组。
-- 用快捷胶囊临时缩小结果，或按 `Ctrl+K` / `Cmd+K` 用拼音、英文查找集合和操作。按当前排序、分组和可见列导出 Markdown、LaTeX、CSV 或带原文献链接的 Zotero 笔记。
-- 属性值以可读文本写入 Zotero `Extra`。可选的文库同步通过 Zotero 的存储附件在设备间传递属性定义和视图，无需额外密钥。
+- 在当前结果中开始分诊，逐篇保留、跳过、移入分类或打标签。关页、重启后可从上次停下的文献继续，队列只存在本机。
+- 按 Zotero 原生 PDF 阅读进度和批注数筛选、排序或统计；表格与摘要流可显示阅读进度微条。
+- 用快捷胶囊临时缩小结果，或按 `Ctrl+K` / `Cmd+K` 用拼音、英文查找集合和操作。将勾选项或筛选结果按列预设导出为 Markdown、LaTeX、Typst、CSV，或生成带原文献链接的 Zotero 综述笔记。
+- 自定义属性值以可读文本写入 Zotero `Extra`。可选的文库同步通过 Zotero 的存储附件在设备间传递属性定义和视图，无需额外密钥。
 
 [使用指南](docs/GUIDE.md)
 
@@ -34,9 +36,12 @@ Linux 真机验收需要 Bubblewrap、Xvfb 和 Zotero 11。设置 `ZOTERO_DIR` �
 ```sh
 npm run audit:native
 npm run audit:phase2
+npm run audit:triage
 ```
 
 打开 `build/ui-audit-native-parity/index.html` 查看原生文库验收记录，或打开 `build/ui-audit-phase2/index.html` 查看摘要流、画廊、筛选与导出验收记录。后者会重新启动 Zotero，验证同一 Profile 中的缩略图缓存。
+
+打开 `build/ui-audit-triage/index.html` 查看分诊队列、重启续筛、原生阅读进度和批注刷新验收记录。
 
 联调 Neo Host v1 时先在 `../Zotero-Neo` 运行 `npm run build:xpi`，再回到 Bases 目录运行 `npm run audit:dual`。验收分别在两个空白 Profile 中先启 Neo、先启 Bases，默认使用 `../Zotero-Neo/build/zotero-neo.xpi`、`../figure-lab/Vault/dev` 中的原版 paper-06 和 paper-04，以及 `../pdf-figures/build/v4/vision/model.onnx`。可用 `NEO_XPI`、`WORKBENCH_VAULT`、`WORKBENCH_MODEL` 覆盖。截图与实测记录见 `build/ui-audit-ecosystem/index.html`。
 
