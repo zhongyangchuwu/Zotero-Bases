@@ -51,6 +51,10 @@ function members(xpi) {
 
 const template = JSON.parse(await readFile('manifest.json', 'utf8'));
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
+const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));
+assert.equal(template.version, version);
+assert.equal(lock.version, version);
+assert.equal(lock.packages[''].version, version);
 const targets = releaseTargets(version);
 const primary = await readFile('zotero-bases.xpi');
 assert.deepEqual(await readFile('build/zotero-bases.xpi'), primary);

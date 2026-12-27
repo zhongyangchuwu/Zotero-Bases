@@ -907,7 +907,7 @@ export function createWorkspaceHost(
       noteOpened,
       relatedNotes: (id) => cached?.index.relatedNotes.get(id),
     }),
-    neo: createNeoBridge(zotero),
+    neo: createNeoBridge(zotero, owner as Window & LibraryOwner),
     lifecycle: createLifecycleHost({ zotero, owner, enqueue, requireItem, writable }),
     manageCollection,
     settings: config.settings,

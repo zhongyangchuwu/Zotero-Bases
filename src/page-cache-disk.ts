@@ -1,6 +1,6 @@
 import type { PageRangeIO } from './page-cache-pdf';
 
-export const PAGE_CACHE_DIRECTORY = 'zotero-bases-page-cache-v1';
+const LEGACY_PAGE_CACHE = 'zotero-bases-page-cache-v1';
 export const MAX_THUMBNAIL_BYTES = 512 * 1024;
 const MAX_DISK_BYTES = 24 * 1024 * 1024;
 const MAX_DISK_ENTRIES = 256;
@@ -14,6 +14,8 @@ export interface PageFileInfo {
 }
 
 export interface PageCacheIO extends PageRangeIO {
+  exists(path: string): Promise<boolean>;
+  move(source: string, destination: string, options: { noOverwrite: true }): Promise<void>;
   getChildren(path: string): Promise<string[]>;
   makeDirectory(path: string, options: { permissions: number }): Promise<void>;
   remove(path: string, options: { ignoreAbsent: true }): Promise<void>;
@@ -53,6 +55,8 @@ export function isThumbnail(bytes: Uint8Array): boolean {
 }
 
 export class PageDisk {
+  readonly #root: string;
+  readonly #legacyDirectory: string;
   readonly #directory: string;
   readonly #tempPath: string;
   readonly #entries = new Map<string, number>();
@@ -65,7 +69,9 @@ export class PageDisk {
     private readonly paths: PageCachePaths,
     profile: string,
   ) {
-    this.#directory = paths.join(profile, PAGE_CACHE_DIRECTORY);
+    this.#root = paths.join(profile, 'zotero-bases');
+    this.#legacyDirectory = paths.join(profile, LEGACY_PAGE_CACHE);
+    this.#directory = paths.join(this.#root, 'page-cache-v1');
     this.#tempPath = paths.join(this.#directory, 'write.tmp');
   }
 
@@ -123,22 +129,36 @@ export class PageDisk {
   async removeCache(): Promise<void> {
     // Surfaces have been disposed, but a native file write can still be in flight.
     await this.#pending;
-    let files: string[];
-    try {
-      files = await this.io.getChildren(this.#directory);
-    } catch (error) {
-      if (missing(error)) return;
-      throw error;
+    await this.#retireDirectory(this.#legacyDirectory);
+    await this.#retireDirectory(this.#directory);
+    if (await this.io.exists(this.#root)) {
+      const children = await this.io.getChildren(this.#root);
+      if (!children.length) await this.io.remove(this.#root, { ignoreAbsent: true });
     }
+  }
+
+  // Only move files this cache owns. Interrupted upgrades can leave both locations populated.
+  async #retireDirectory(directory: string, migrate = false): Promise<void> {
+    if (!(await this.io.exists(directory))) return;
     let empty = true;
-    for (const path of files) {
-      if (path === this.#tempPath || THUMBNAIL_NAME.test(this.paths.filename(path))) {
+    for (const path of await this.io.getChildren(directory)) {
+      const name = this.paths.filename(path);
+      if (THUMBNAIL_NAME.test(name)) {
+        if (migrate) {
+          const destination = this.paths.join(this.#directory, name);
+          if (!(await this.io.exists(destination))) {
+            await this.io.move(path, destination, { noOverwrite: true });
+            continue;
+          }
+        }
+        await this.io.remove(path, { ignoreAbsent: true });
+      } else if (name === 'write.tmp') {
         await this.io.remove(path, { ignoreAbsent: true });
       } else {
         empty = false;
       }
     }
-    if (empty) await this.io.remove(this.#directory, { ignoreAbsent: true });
+    if (empty) await this.io.remove(directory, { ignoreAbsent: true });
   }
 
   #enqueue<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | undefined> {
@@ -153,7 +173,9 @@ export class PageDisk {
   }
 
   async #initialize(): Promise<void> {
+    await this.io.makeDirectory(this.#root, { permissions: 0o700 });
     await this.io.makeDirectory(this.#directory, { permissions: 0o700 });
+    await this.#retireDirectory(this.#legacyDirectory, true);
     await this.io.remove(this.#tempPath, { ignoreAbsent: true });
     const files: { name: string; size: number; lastModified: number }[] = [];
     for (const path of await this.io.getChildren(this.#directory)) {

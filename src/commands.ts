@@ -319,5 +319,12 @@ export function createCommands(doc: Document, actions: Actions) {
     field.setAttribute('aria-controls', list.id);
     search();
   }
-  return { trigger, open };
+  return {
+    trigger,
+    open,
+    setBindingClaimed(claimed: boolean) {
+      trigger.textContent = claimed ? title : `${modifier}K`;
+      trigger.title = claimed ? title : `${title} · ${modifier}K`;
+    },
+  };
 }

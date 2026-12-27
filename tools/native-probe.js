@@ -1194,15 +1194,12 @@ async function cleanUp() {
     `${plan.mode} 停用：清理工作区、弹层、接口和监听`,
     { opened, remaining, leaked, roots: all('[data-zotero-bases]', owner.document).length },
   );
-  const cache = `${Zotero.Profile.dir}/zotero-bases-page-cache-v1`;
+  const cache = `${Zotero.Profile.dir}/zotero-bases/page-cache-v1`;
   const retained = plan.phase2 ? (await IOUtils.getChildren(cache)).length : 0;
   await addon.uninstall();
   await until(async () => !(await AddonManager.getAddonByID(plan.productID)), 'uninstall XPI');
   if (plan.phase2) {
-    await until(
-      async () => !(await IOUtils.getChildren(Zotero.Profile.dir)).includes(cache),
-      'remove thumbnails on uninstall',
-    );
+    await until(async () => !(await IOUtils.exists(cache)), 'remove thumbnails on uninstall');
     check(retained > 0, '停用保留首页缓存，卸载删除缓存目录', { retained, remaining: 0 });
   }
   await wait(200);
@@ -1215,6 +1212,12 @@ async function cleanUp() {
 
 async function run() {
   await owner.ZoteroPane.loadedPromise;
+  if (plan.ecosystem) {
+    win = owner;
+    doc = win.document;
+    await globalThis.ecosystemAudit();
+    return;
+  }
   const popup = () =>
     Array.from(Services.wm.getEnumerator(null)).find(
       (view) => view.document.documentURI === 'chrome://zotero-bases/content/window.xhtml',
