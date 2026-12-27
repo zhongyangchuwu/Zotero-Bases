@@ -7,7 +7,8 @@ import type { PageCache } from '../src/page-cache';
 const PROFILE = '/profile';
 const PDF_SIZE = 3 * 1024 * 1024;
 const CHUNK = 64 * 1024;
-const THUMB_NAME = '/profile/zotero-bases-page-cache-v1';
+const THUMB_NAME = '/profile/zotero-bases/page-cache-v1';
+const LEGACY = '/profile/zotero-bases-page-cache-v1';
 const caches: PageCache[] = [];
 
 declare const Promise: PromiseConstructor & {
@@ -31,6 +32,16 @@ function installedZotero() {
     return new DOMException('Missing file', 'NotFoundError');
   }
   const io = {
+    async exists(path: string) {
+      return files.has(path) || [...files.keys()].some((entry) => entry.startsWith(`${path}/`));
+    },
+    async move(from: string, to: string) {
+      if (files.has(to)) throw new Error('Cannot replace an existing thumbnail');
+      const file = files.get(from);
+      if (!file) throw missing();
+      files.set(to, file);
+      files.delete(from);
+    },
     async stat(path: string) {
       const attachment = attachments.get(path);
       if (attachment) {
@@ -291,6 +302,35 @@ describe('gallery first-page cache', () => {
     await expect(reopened.cache.get(1, freshSignal())).resolves.toMatchObject({ source: 'render' });
     host.attachments.delete(path);
     await expect(reopened.cache.get(1, freshSignal())).resolves.toBeUndefined();
+  });
+
+  it('migrates old previews without rerendering, replacing newer files or moving unrelated data', async () => {
+    const host = installedZotero();
+    host.attach(1);
+    host.attach(2);
+    const first = host.surface();
+    const image = await first.cache.get(1, freshSignal());
+    await first.cache.get(2, freshSignal());
+    first.cache.dispose();
+    const file = `${THUMB_NAME}/1-00000001-${PDF_SIZE}-1.thumb`;
+    const duplicate = `${THUMB_NAME}/1-00000002-${PDF_SIZE}-1.thumb`;
+    const saved = host.files.get(file)!;
+    host.files.delete(file);
+    host.files.set(file.replace(THUMB_NAME, LEGACY), saved);
+    host.files.set(duplicate.replace(THUMB_NAME, LEGACY), saved);
+    const unrelated = `${LEGACY}/notes.txt`;
+    host.files.set(unrelated, saved);
+    const reopened = host.surface({ ...host.zotero });
+    await expect(reopened.cache.get(1, freshSignal())).resolves.toEqual({
+      ...image,
+      source: 'disk',
+    });
+    await expect(reopened.cache.get(2, freshSignal())).resolves.toMatchObject({ source: 'disk' });
+    expect(reopened.rendered).toEqual([]);
+    expect(host.files.get(duplicate)).not.toBe(saved);
+    expect([...host.files.keys()].sort()).toEqual([file, duplicate, unrelated].sort());
+    await removePageCache({ ...host.zotero });
+    expect([...host.files.keys()]).toEqual([unrelated]);
   });
 
   it('removes only generated previews and interrupted writes when uninstalled after a restart', async () => {

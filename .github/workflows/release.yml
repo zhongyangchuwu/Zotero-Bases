@@ -91,7 +91,7 @@ jobs:
           assets=("release/zotero-bases-$VERSION.xpi" release/SHA256SUMS.txt release/updates-beta.json)
           stable=false
           flags=(--prerelease --latest=false)
-          if [[ -f release/updates.json ]]; then
+          if [[ "$VERSION" != *-* ]]; then
             stable=true
             flags=(--latest)
             assets+=(release/updates.json release/zotero-bases.xpi "release/zotero-bases-$VERSION-beta-channel.xpi")
@@ -126,14 +126,14 @@ jobs:
           if existing=$(gh release view "$tag" --json isDraft,isPrerelease); then
             # A retry after a feed push failure may reuse a published, unchanged release.
             jq -e --argjson stable "$stable" '.isDraft == false and .isPrerelease == ($stable | not)' <<< "$existing"
-            published=$(mktemp -d)
-            for asset in "${assets[@]}"; do
-              gh release download "$tag" --pattern "${asset##*/}" --dir "$published"
-              cmp "$asset" "$published/${asset##*/}"
-            done
           else
             gh release create "$tag" "${assets[@]}" --verify-tag --generate-notes "${flags[@]}"
           fi
+          published=$(mktemp -d)
+          for asset in "${assets[@]}"; do
+            gh release download "$tag" --pattern "${asset##*/}" --dir "$published"
+            cmp "$asset" "$published/${asset##*/}"
+          done
 
           # No client feed is pointed at a Release before its assets are available.
           if [[ "$advance_beta" == true ]]; then

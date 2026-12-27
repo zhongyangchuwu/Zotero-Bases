@@ -3,11 +3,14 @@ import { createHash } from 'node:crypto';
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { zip } from './zip.mjs';
-import { dualMeter, prepareDual, treeMemory } from './dual-audit.mjs';
+import { dualMeter, ecosystemRdp, prepareDual, treeMemory } from './dual-audit.mjs';
 
 // No host profile, home, display, data directory or network is mounted in the sandbox.
 const client = resolve(process.env.ZOTERO_DIR || 'build/host/app');
-const dual = process.argv.includes('--dual');
+const archive = process.argv.includes('--dual-archive');
+const ecosystem = process.argv.includes('--dual');
+if (archive && ecosystem) throw new Error('Select either --dual or --dual-archive.');
+const dual = archive || ecosystem;
 const xvfb = process.env.XVFB_ROOT
   ? resolve(process.env.XVFB_ROOT)
   : dual &&
@@ -18,11 +21,13 @@ const xvfb = process.env.XVFB_ROOT
 const xpi = resolve(process.env.BASES_XPI || 'build/zotero-bases.xpi');
 const phase2 = !dual && process.argv.includes('--phase2');
 const output = resolve(
-  dual
-    ? 'build/ui-audit-dual-plugin'
-    : phase2
-      ? 'build/ui-audit-phase2'
-      : 'build/ui-audit-native-parity',
+  ecosystem
+    ? 'build/ui-audit-ecosystem'
+    : archive
+      ? 'build/ui-audit-dual-plugin'
+      : phase2
+        ? 'build/ui-audit-phase2'
+        : 'build/ui-audit-native-parity',
 );
 const label = dual
   ? 'Bases × Neo · 跨插件科研闭环'
@@ -56,7 +61,15 @@ const driver = zip([
     Buffer.concat([
       await readFile('tools/native-probe.js'),
       ...(phase2 ? [Buffer.from('\n'), await readFile('tools/phase2-probe.js')] : []),
-      ...(dual
+      ...(ecosystem
+        ? [
+            Buffer.from(
+              `\n${(await import('../../Zotero-Neo/tools/dev-rdp-client.mjs')).sendProbeMouse}\n`,
+            ),
+            await readFile('tools/ecosystem-probe.js'),
+          ]
+        : []),
+      ...(archive
         ? await Promise.all(
             ['dual-probe', 'dual-notes', 'dual-reader', 'dual-lifetime'].map(async (name) =>
               Buffer.from(`\n${await readFile(`tools/${name}.js`, 'utf8')}`),
@@ -74,7 +87,7 @@ console.log('Isolated profile:', run);
 await mkdir(`${run}/audit`);
 if (!dual) await writeFile(`${run}/article.pdf`, article());
 
-function article(index = 0) {
+function article(index = 0, linked = false) {
   const [accent, title] = [
     ['0.04 0.34 0.40', 'A field guide to urban biodiversity'],
     ['0.26 0.29 0.59', 'Adaptive design for habitat surveys'],
@@ -91,7 +104,9 @@ function article(index = 0) {
     '1 1 1 rg',
     line(44, 746, 20, 'FIELD   /   ECOLOGY', true),
     line(470, 748, 11, `Vol. 0${index + 1}     202${5 - index}`),
-    '0.10 0.15 0.18 rg',
+    ...(linked
+      ? [line(44, 605, 14, 'Go to page two'), line(250, 605, 14, 'Open external link')]
+      : []),
     line(44, 660, 24, title, true),
     line(
       44,
@@ -130,12 +145,18 @@ function article(index = 0) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 2 /Kids [3 0 R 7 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R${linked ? ' /Annots [9 0 R 10 0 R]' : ''} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 8 0 R >>',
     `<< /Length ${second.length} >>\nstream\n${second}endstream`,
+    ...(linked
+      ? [
+          '<< /Type /Annot /Subtype /Link /Rect [44 601 155 620] /Border [0 0 0] /Dest [7 0 R /Fit] >>',
+          '<< /Type /Annot /Subtype /Link /Rect [250 601 390 620] /Border [0 0 0] /A << /S /URI /URI (https://example.invalid/) >> >>',
+        ]
+      : []),
   ];
   let pdf = '%PDF-1.4\n';
   let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
@@ -175,15 +196,16 @@ coproc DISPLAY_SERVER { LD_LIBRARY_PATH=/xvfb/usr/lib /usr/bin/Xvfb -displayfd 1
 read -r -t 10 -u "\${DISPLAY_SERVER[0]}" display
 export DISPLAY=:$display
 ${dual ? dualMeter : ''}
-exec /zotero/zotero -no-remote -profile /run/profile -debug-text > /run/zotero.log 2>&1
+${ecosystem ? ecosystemRdp : 'exec /zotero/zotero -no-remote -profile /run/profile -debug-text > /run/zotero.log 2>&1'}
 `;
 
-async function runProfile(mode, restart = false) {
-  const name = restart ? 'restart' : mode;
-  const path = `${run}/${mode}`;
+async function runProfile(mode, restart = false, order) {
+  const name = order ?? (restart ? 'restart' : mode);
+  const path = `${run}/${order ?? mode}`;
   await mkdir(`${path}/profile/extensions`, { recursive: true });
   await mkdir(`${path}/data`, { recursive: true });
-  const extra = dual ? await prepareDual(path) : {};
+  const extra = dual ? await prepareDual(path, order) : {};
+  if (order === 'bases-first') await writeFile(`${path}/reader-links.pdf`, article(0, true));
   if (phase2 && !restart) {
     for (let i = 1; i <= 4; i++) await writeFile(`${path}/paper-${i}.pdf`, article(i));
   }
@@ -205,6 +227,12 @@ async function runProfile(mode, restart = false) {
     'extensions.zotero.autoRecognizeFiles': true,
     'extensions.zotero.firstRun2': false,
     ...(dual && { 'extensions.zotero.firstRun': false }),
+    ...(order && {
+      'devtools.debugger.remote-enabled': true,
+      'devtools.debugger.remote-websocket': false,
+      'devtools.debugger.force-local': true,
+      'devtools.debugger.prompt-connection': false,
+    }),
     'extensions.zotero.reportTranslationFailure': false,
     'extensions.zotero.httpServer.enabled': false,
     'extensions.zotero.automaticScraperUpdates': false,
@@ -224,7 +252,10 @@ async function runProfile(mode, restart = false) {
   await Promise.all([
     ...(!restart
       ? [
-          writeFile(`${path}/profile/extensions/${productID}.xpi`, packageBytes),
+          writeFile(
+            order ? `${path}/bases.xpi` : `${path}/profile/extensions/${productID}.xpi`,
+            packageBytes,
+          ),
           writeFile(`${path}/profile/extensions/${driverID}.xpi`, driver),
         ]
       : []),
@@ -244,6 +275,7 @@ async function runProfile(mode, restart = false) {
         phase2,
         restart,
         dual,
+        ecosystem: order,
         sha256,
         ...extra,
       }),
@@ -319,6 +351,7 @@ async function runProfile(mode, restart = false) {
       '--ro-bind',
       client,
       '/zotero',
+      ...(order ? ['--ro-bind', process.execPath, '/audit-node'] : []),
       '--chdir',
       '/run',
       '/usr/bin/bash',
@@ -338,7 +371,7 @@ async function runProfile(mode, restart = false) {
   if (dual) {
     report.neoHash = extra.neoHash;
     report.tree = await treeMemory(path);
-    await copyFile(`${path}/rss.tsv`, `${run}/audit/rss.tsv`);
+    await copyFile(`${path}/rss.tsv`, `${run}/audit/rss${order ? `-${order}` : ''}.tsv`);
   }
   const watchers = new Set();
   let registered = 0;
@@ -356,6 +389,7 @@ async function runProfile(mode, restart = false) {
     report.failure ||
     report.issues?.length ||
     report.errors.length ||
+    (order && report.hostErrors.length) ||
     report.removeController ||
     !registered ||
     watchers.size
@@ -370,10 +404,13 @@ async function runProfile(mode, restart = false) {
   return report;
 }
 
-const main = await runProfile('tab');
-const reports = dual
-  ? [main]
-  : [main, phase2 ? await runProfile('tab', true) : await runProfile('window')];
+const reports = ecosystem
+  ? [await runProfile('tab', false, 'bases-first'), await runProfile('tab', false, 'neo-first')]
+  : [
+      await runProfile('tab'),
+      ...(archive ? [] : [phase2 ? await runProfile('tab', true) : await runProfile('window')]),
+    ];
+const [main] = reports;
 const checks = reports.flatMap((report) => report.checks);
 const shots = reports.flatMap((report) => report.shots);
 const escaped = (value) =>
@@ -387,7 +424,7 @@ const html = `<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name
 <style>
 :root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif;background:light-dark(#f3f5f7,#14171b);color:light-dark(#202935,#e7ecf0)}body{max-width:1600px;margin:0 auto;padding:3vw}h1{font-weight:640;letter-spacing:-.03em;line-height:1.15}header,details,figure{background:light-dark(white,#222831);border:1px solid light-dark(#dce1e7,#3a424e);border-radius:12px;margin:0 0 20px;padding:1.2em}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,590px),1fr));gap:18px}section figure{margin:0}img{display:block;width:100%;height:auto}figcaption,summary{font-weight:600;margin-bottom:.65em}small{float:right;color:light-dark(#566476,#c4cbd4);font-weight:400}a{color:light-dark(#245a9f,#9fbef8)}code{overflow-wrap:anywhere;white-space:pre-wrap}summary{cursor:pointer}header p{margin:0}strong{color:light-dark(#126f53,#6ad6aa)}li{margin-bottom:.45em}
 </style>
-<header><p>ZOTERO BASES　/　${escaped(manifest.version)}${dual ? '　×　ZOTERO NEO　/　1.0.0 FULL' : ''}</p><h1>${label} · 视觉验收</h1><p>Zotero ${escaped(main.version)} · Linux / Xvfb · 独立离线 Profile · <strong>${checks.length} 项通过</strong> · 插件控制台错误 0 · removeController 0 · <a href="results.json">原始记录</a></p><code>SHA-256　${sha256}</code>${dual ? `<br><code>Neo SHA-256　${main.neoHash}</code><p>Engine 4.3.0　·　进程树峰值 RSS ${main.tree.peakMiB} MiB　·　<a href="rss.tsv">${main.tree.samples} 次采样</a></p>` : ''}</header>
+<header><p>ZOTERO BASES　/　${escaped(manifest.version)}${dual ? `　×　ZOTERO NEO　/　${escaped(archive ? '1.0.0 FULL' : main.packages.neo.version)}` : ''}</p><h1>${label} · 视觉验收</h1><p>Zotero ${escaped(main.version)} · Linux / Xvfb · 独立离线 Profile · <strong>${checks.length} 项通过</strong> · 插件控制台错误 0 · removeController 0 · <a href="results.json">原始记录</a></p><code>SHA-256　${sha256}</code>${dual ? `<br><code>Neo SHA-256　${main.neoHash}</code>${reports.map(({ mode, tree }) => `<p>${escaped(mode)} · 进程树峰值 RSS ${tree.peakMiB} MiB · <a href="rss${ecosystem ? `-${mode}` : ''}.tsv">${tree.samples} 次采样</a></p>`).join('')}` : ''}</header>
 <details><summary>展开数据库、交互和清理证据</summary><ol>${checks.map(({ name, evidence }) => `<li>${escaped(name)}　<code>${escaped(JSON.stringify(evidence))}</code></li>`).join('')}</ol></details>
 ${(dual
   ? [...new Set(shots.map(({ group }) => group))]
@@ -407,7 +444,12 @@ ${(dual
   )
   .join('')}</html>`;
 await mkdir(output, { recursive: true });
-if (dual) await copyFile(`${run}/audit/rss.tsv`, `${output}/rss.tsv`);
+if (dual)
+  await Promise.all(
+    (ecosystem ? reports.map(({ mode }) => `rss-${mode}.tsv`) : ['rss.tsv']).map((file) =>
+      copyFile(`${run}/audit/${file}`, `${output}/${file}`),
+    ),
+  );
 await Promise.all(shots.map(({ file }) => copyFile(`${run}/audit/${file}`, `${output}/${file}`)));
 await writeFile(
   `${output}/results.json`,

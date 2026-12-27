@@ -26,7 +26,10 @@ import {
   type GlobalPreferenceStore,
   type GlobalPreferences,
 } from '../src/global-preferences';
+import type { NeoSource } from '../src/neo';
+import { registerNeoWorkspace } from '../src/neo-workspace';
 import { mountWorkspace } from '../src/workspace';
+import { installNeoObservers, neoWorkspaceHost } from './neo-host-fixture';
 import { preferences } from './settings-fixture';
 
 const properties: readonly Property[] = [
@@ -532,6 +535,77 @@ describe('Zotero Bases workspace', () => {
     editor.focus();
     expect(key(editor, 'k', { ctrlKey: true })).toBe(true);
     expect(document.activeElement).toBe(editor);
+  });
+
+  it('hands workspace keys to Neo only while claimed and restores the local palette on retirement', async () => {
+    const notify = installNeoObservers();
+    const source: NeoSource = {};
+    const provider = neoWorkspaceHost();
+    const report = vi.fn();
+    const neoCommands = registerNeoWorkspace(source, {
+      providerId: 'bases',
+      instanceId: 'first-startup',
+      api: { version: 1, open: vi.fn(async () => {}) },
+      resolveOwner: (owner) => owner,
+      open: vi.fn(async () => {}),
+      report,
+    });
+    try {
+      const { host } = fixture();
+      const { root, teardown } = attach(host, { language: 'en', neoCommands });
+      await settle();
+      const surface = get(root, '.zb-workspace');
+      const field = () => root.querySelector('.zb-command-input');
+      const ctrl = { ctrlKey: true };
+      surface.focus();
+      expect(key(surface, 'k', ctrl)).toBe(false);
+      expect(document.activeElement).toBe(field());
+      key(get(root, '.zb-command-input'), 'Escape');
+
+      source.ZoteroNeo = { host: provider };
+      notify('zotero-neo-host-changed');
+      expect(provider.owners.has(window)).toBe(true);
+      provider.setPaletteBinding('j');
+      surface.focus();
+      expect(key(surface, 'k', ctrl)).toBe(true);
+      expect(field()).toBeNull();
+      expect(key(surface, 'j', { metaKey: true })).toBe(false);
+      expect(document.activeElement).toBe(field());
+      key(get(root, '.zb-command-input'), 'Escape');
+
+      provider.setPaletteBinding('f');
+      surface.focus();
+      expect(key(surface, 'f', ctrl)).toBe(false);
+      const search = get(root, '.zb-search input');
+      expect(document.activeElement).toBe(search);
+      expect(field()).toBeNull();
+      provider.setPaletteBinding('k');
+      expect(key(search, 'k', ctrl)).toBe(true);
+      expect(document.activeElement).toBe(search);
+      provider.setPaletteBinding(null);
+      expect(key(search, 'k', ctrl)).toBe(false);
+      expect(document.activeElement).toBe(field());
+      key(get(root, '.zb-command-input'), 'Escape');
+
+      provider.setPaletteBinding('j');
+      source.ZoteroNeo = { host: { version: 2 } };
+      notify('zotero-neo-host-changed');
+      surface.focus();
+      expect(key(surface, 'j', ctrl)).toBe(true);
+      expect(field()).toBeNull();
+      expect(key(surface, 'k', ctrl)).toBe(false);
+      expect(document.activeElement).toBe(field());
+      expect(provider.owners.has(window)).toBe(false);
+      source.ZoteroNeo = { host: provider };
+      notify('zotero-neo-host-changed');
+      expect(provider.owners.has(window)).toBe(true);
+      teardown();
+      expect(provider.owners.has(window)).toBe(false);
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      neoCommands.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('exports filtered and sorted rows, not just the mounted viewport or checked rows', async () => {

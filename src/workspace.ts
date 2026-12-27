@@ -70,6 +70,7 @@ import { libraryActionsCSS } from './library-actions.css';
 import { libraryShellCSS } from './library-shell.css';
 import { createLibraryWorkspace } from './library-workspace';
 import { createPopover } from './popover';
+import type { NeoWorkspaceCommands } from './neo-workspace';
 import { popoverCSS } from './popover.css';
 import { isISODate, webURL } from './property-values';
 import { cellValue, filterOperators, queryCatalog, type QueryResult } from './query';
@@ -333,6 +334,7 @@ function named(element: HTMLElement, label: string): void {
 interface WorkspaceOptions extends NativeControls {
   language: Language;
   popOut?: () => void;
+  neoCommands?: NeoWorkspaceCommands;
   sync?: SyncPort;
   global?: GlobalPreferenceStore;
   openPreferences?: () => void;
@@ -1033,7 +1035,6 @@ function mountWorkspaceSurface(
     queueSearch();
   });
   search.addEventListener('input', queueSearch);
-  surface.addEventListener('keydown', captureKeys, true);
   tableWrap.addEventListener('scroll', () => {
     updateFrozenShadow();
     scheduleWindow();
@@ -1162,40 +1163,48 @@ function mountWorkspaceSurface(
       event.stopPropagation();
       return;
     }
-    if (event.shiftKey) return;
 
-    if (event.ctrlKey || event.metaKey) {
-      const focused = doc.activeElement;
-      if (
-        event.ctrlKey === event.metaKey ||
-        !['f', 'k'].includes(event.key.toLowerCase()) ||
-        event.repeat ||
-        !focused ||
-        !surface.contains(focused) ||
-        popovers.isOpen() ||
-        (target !== search && target.closest(EDITABLE_KEYS)) ||
-        (focused !== search && focused.closest(EDITABLE_KEYS))
-      )
-        return;
-      if (event.key.toLowerCase() === 'k') commands.open(focused as HTMLElement);
-      else {
-        focusSearch();
-        search.select();
-      }
-    } else if (popovers.isOpen()) {
-      if (event.key !== 'Escape' || event.repeat) return;
-      if (!popovers.isOpen(columnPane) || !columnSearch.value) {
-        popovers.consumeEscape(event);
-        return;
-      }
-      columnSearch.value = '';
-      moreColumnsOpen = false;
-      renderColumns();
-      columnSearch.focus({ preventScroll: true });
-    } else if (!handleWorkspaceKey(event, target)) return;
+    if (!event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (popovers.isOpen()) {
+        if (event.key !== 'Escape' || event.repeat) return;
+        if (!popovers.isOpen(columnPane) || !columnSearch.value) {
+          popovers.consumeEscape(event);
+          return;
+        }
+        columnSearch.value = '';
+        moreColumnsOpen = false;
+        renderColumns();
+        columnSearch.focus({ preventScroll: true });
+      } else if (!handleWorkspaceKey(event, target) && !commandKey(event, target)) return;
+    } else if (!commandKey(event, target)) return;
 
     event.preventDefault();
     event.stopPropagation();
+  }
+
+  function commandKey(event: KeyboardEvent, target: Element): boolean {
+    const focused = doc.activeElement;
+    if (
+      event.repeat ||
+      (event.ctrlKey && event.metaKey) ||
+      !focused ||
+      !surface.contains(focused) ||
+      popovers.isOpen() ||
+      (target !== search && target.closest(EDITABLE_KEYS)) ||
+      (focused !== search && focused.closest(EDITABLE_KEYS))
+    )
+      return false;
+    const key = event.key.toLowerCase();
+    const shortcut = (event.ctrlKey || event.metaKey) && !event.shiftKey;
+    if (shortcut && key === 'f') {
+      focusSearch();
+      search.select();
+      return true;
+    }
+    if (neoKeys?.dispatch(event)) return true;
+    if (!shortcut || key !== 'k' || neoClaimed) return false;
+    commands.open(focused as HTMLElement);
+    return true;
   }
 
   function handleWorkspaceKey(event: KeyboardEvent, target: Element): boolean {
@@ -4659,10 +4668,28 @@ function mountWorkspaceSurface(
   if (catalog) evaluate();
   else refresh();
 
+  let neoClaimed = false;
+  const neoKeys =
+    window &&
+    options.neoCommands?.attach(window, {
+      openPalette() {
+        const focused = doc.activeElement;
+        if (focused && surface.contains(focused) && !popovers.isOpen())
+          commands.open(focused as HTMLElement);
+      },
+      setBindingClaimed(claimed) {
+        if (neoClaimed === claimed) return;
+        neoClaimed = claimed;
+        commands.setBindingClaimed(claimed);
+      },
+    });
+  surface.addEventListener('keydown', captureKeys, true);
+
   function dispose(): void {
     if (disposed) return;
     disposed = true;
     unsubscribe();
+    neoKeys?.dispose();
     disposeSync?.();
     library?.dispose();
     board.dispose();

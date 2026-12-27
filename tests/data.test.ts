@@ -1756,6 +1756,31 @@ describe('Zotero Bases host', () => {
     expect(owner.ZoteroPane.selectItem).toHaveBeenLastCalledWith(pdfParent.id);
   });
 
+  it('returns to the originating workspace for an in-tab PDF without reopening superseded jumps', async () => {
+    const pdf = nativeItem(2, 8, '', { key: 'ABCD1234', parentID: 1, attachment: 'pdf' });
+    const paper = nativeItem(1, 8, '', { attachments: [2], best: pdf });
+    const { host, owner, zotero, prefs } = harness([paper, pdf]);
+    const navigate = vi.fn(async () => ({ kind: 'completed' }));
+    Object.assign(owner, { Zotero_Tabs: { selectedType: 'zoterobases' } });
+    Object.assign(zotero, { ZoteroNeo: { host: { version: 1, jump: { navigate } } } });
+    await host.openItem(paper.id, true);
+    expect(navigate).toHaveBeenCalledWith({
+      sourceWindow: owner,
+      source: 'bases.open-pdf',
+      target: { libraryID: 8, itemID: 2, attachmentKey: 'ABCD1234' },
+    });
+    navigate.mockResolvedValueOnce({ kind: 'stale' });
+    await host.openItem(paper.id, 'attachment');
+    expect(owner.ZoteroPane.viewAttachment).not.toHaveBeenCalled();
+    navigate.mockResolvedValueOnce({ kind: 'unavailable' });
+    await host.openItem(paper.id, true);
+    expect(owner.ZoteroPane.viewAttachment).toHaveBeenCalledExactlyOnceWith(2);
+    prefs.set('extensions.zotero.fileHandler.pdf', 'system', true);
+    await host.openItem(paper.id, true);
+    expect(navigate).toHaveBeenCalledTimes(3);
+    expect(owner.ZoteroPane.viewAttachment.mock.calls).toEqual([[2], [2]]);
+  });
+
   it('preserves the newer catalog attachment cache and uses native ranking for an uncached click', async () => {
     const pdf = nativeItem(10, 1, '', { parentID: 1, attachment: 'pdf' });
     const paper = nativeItem(1, 1, '', { attachments: [pdf.id], best: pdf });

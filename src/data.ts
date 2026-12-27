@@ -14,7 +14,7 @@ import { isReservedPropertyKey, readProperty, validateProperty, writeProperty } 
 import { createGlobalPreferenceStore, resolveLanguage } from './global-preferences';
 import { createInspectorHost } from './inspector-native';
 import { createLifecycleHost } from './lifecycle-native';
-import { createNeoBridge } from './neo';
+import { createNeoBridge, openWorkspacePDF } from './neo';
 import { STAR_TAG } from './reading-metrics';
 import {
   filesWritable,
@@ -416,6 +416,16 @@ export function createWorkspaceHost(
   noteOpened?: (instance: unknown) => void,
 ): WorkspaceHost {
   const pane = owner.ZoteroPane;
+  async function openAttachment(attachment: NativeItem) {
+    if (
+      attachment.isPDFAttachment() &&
+      !prefs.get('extensions.zotero.fileHandler.pdf', true) &&
+      !prefs.get('extensions.zotero.openReaderInNewWindow', true) &&
+      (await openWorkspacePDF(zotero, owner as Window & LibraryOwner, attachment))
+    )
+      return;
+    await pane.viewAttachment(attachment.id);
+  }
   const libraries = () => zotero.Libraries.getAll().filter(accessible);
   const initialScope = () => {
     const selectedLibraries = pane.getSelectedLibraryIDs();
@@ -907,7 +917,7 @@ export function createWorkspaceHost(
       noteOpened,
       relatedNotes: (id) => cached?.index.relatedNotes.get(id),
     }),
-    neo: createNeoBridge(zotero),
+    neo: createNeoBridge(zotero, owner as Window & LibraryOwner),
     lifecycle: createLifecycleHost({ zotero, owner, enqueue, requireItem, writable }),
     manageCollection,
     settings: config.settings,
@@ -1111,7 +1121,7 @@ export function createWorkspaceHost(
         item.isAttachment() &&
         (target === 'attachment' ? attachmentKind(item) : item.isPDFAttachment())
       ) {
-        await pane.viewAttachment(id);
+        await openAttachment(item);
         return;
       }
       if (item.deleted || !item.isRegularItem()) {
@@ -1131,7 +1141,7 @@ export function createWorkspaceHost(
           const kind = attachmentKind(attachment);
           // Do not substitute a different attachment if the displayed one changed or disappeared.
           if (kind && (!shown || kind === shown.kind)) {
-            await pane.viewAttachment(attachment.id);
+            await openAttachment(attachment);
             return;
           }
         }
@@ -1145,7 +1155,7 @@ export function createWorkspaceHost(
                 (candidate) => !candidate.deleted && candidate.isPDFAttachment(),
               );
         if (!item.deleted && attachment && !attachment.deleted && attachment.parentID === id) {
-          await pane.viewAttachment(attachment.id);
+          await openAttachment(attachment);
           return;
         }
       }

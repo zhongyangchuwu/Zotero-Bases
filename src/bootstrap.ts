@@ -14,6 +14,12 @@ import {
   type GlobalPreferenceStore,
 } from './global-preferences';
 import { publishLaunchAPI, type BasesAPIHost, type LaunchRegistration } from './launch';
+import type { NeoSource } from './neo';
+import {
+  registerNeoWorkspace,
+  resolveNeoWorkspaceOwner,
+  type NeoWorkspaceCommands,
+} from './neo-workspace';
 import { createNoteLifetime } from './note-lifetime';
 import { createPageCache, removePageCache } from './page-cache';
 import { createReviewHost } from './review-native';
@@ -60,6 +66,7 @@ interface Tabs {
 type Main = Window & {
   ZoteroPane: LibraryOwner['ZoteroPane'] & {
     readonly loadedPromise: Promise<void>;
+    lastFocusedElement?: Element | null;
     waitForLibraryView(tabID: string): Promise<unknown>;
     openNote(id: number, options: { openInWindow: true }): Promise<unknown>;
   };
@@ -91,6 +98,7 @@ interface Session {
 
 declare const Zotero: ZoteroData &
   NativeSyncZotero &
+  NeoSource &
   BasesAPIHost & {
     readonly Prefs: Prefs & { get(name: 'fontSize'): number };
     readonly initializationPromise: Promise<unknown>;
@@ -104,6 +112,7 @@ declare const Zotero: ZoteroData &
     };
     readonly locale: string;
     getMainWindow(): Window | null;
+    getMainWindows(): Window[];
     readonly UIProperties: { registerRoot(root: Element): void };
     launchURL(url: string): void;
     readonly PreferencePanes: {
@@ -138,6 +147,7 @@ declare const IOUtils: NativeSyncIO;
 declare const PathUtils: NativeSyncPaths;
 declare const Services: {
   io: { newURI(uri: string): object };
+  uuid: { generateUUID(): { toString(): string } };
   ww: {
     openWindow(owner: Window, uri: string, name: string, features: string, args: null): Window;
     registerNotification(observer: WindowObserver): void;
@@ -156,7 +166,10 @@ declare const Components: {
     };
   };
   interfaces: { amIAddonManagerStartup: unknown; nsIClipboardHelper: unknown };
-  utils: { cloneInto<T>(value: T, target: object): T };
+  utils: {
+    cloneInto<T>(value: T, target: object): T;
+    isDeadWrapper(value: object): boolean;
+  };
 };
 
 const sessions = new Map<Window, Session>();
@@ -166,6 +179,7 @@ let notes: ReturnType<typeof createNoteLifetime> | undefined;
 let menu: string | undefined;
 let librarySync: (SyncPort & { stop(): void }) | undefined;
 let launch: LaunchRegistration | undefined;
+let neoWorkspace: NeoWorkspaceCommands | undefined;
 let paneID: string | undefined;
 let paneRegistration = Promise.resolve();
 let globalStore: GlobalPreferenceStore | undefined;
@@ -305,6 +319,7 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
     Zotero.UIProperties.registerRoot(root);
     const unmount = mountWorkspace(root, session.host, {
       language: language(),
+      neoCommands: neoWorkspace,
       thumbnail: (id, signal) => pages.get(id, signal),
       review: createReviewHost(Zotero, owner),
       async openNote(id) {
@@ -346,6 +361,13 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
         media.removeEventListener('change', update);
         if (popOut) root.removeEventListener('dragover', keepDropTarget, true);
         root.removeEventListener('UIPropertiesChanged', updateTypography);
+        // Zotero restores popup focus from this slot, even after a tab closes.
+        // Release only our control, before unmount detaches it from the root.
+        if (!owner.closed) {
+          const node = owner.ZoteroPane.lastFocusedElement;
+          if (node && !Components.utils.isDeadWrapper(node) && root.contains(node))
+            owner.ZoteroPane.lastFocusedElement = null;
+        }
         unmount();
         pages.dispose();
         root.remove();
@@ -494,6 +516,11 @@ function isMain(window: Window | null | undefined): window is Main {
   return !!window && !window.closed && !!(window as Partial<Main>).ZoteroPane?.loadedPromise;
 }
 
+function focusOwnedSession(owner?: Window): true | Promise<void> | undefined {
+  const session = owner && sessions.get(owner);
+  return session ? focusSession(session) : undefined;
+}
+
 function closeSession(owner: Window, nativeClose: boolean): void {
   const session = sessions.get(owner);
   if (!session) return;
@@ -541,6 +568,33 @@ export function startup({ id, rootURI }: RootData, reason: number): void {
     registration = registered;
     notes = createNoteLifetime(Zotero.Notifier);
     Zotero[PANE_MOUNT] = mountPreferencePane;
+    const defaultMode = () => globalPreferences().read().openMode;
+    async function openIn(
+      owner: Window,
+      mode: 'tab' | 'window',
+      findExisting: typeof focusExisting,
+      isAuthorized?: () => boolean,
+    ): Promise<void> {
+      if (!isMain(owner)) throw new Error('Cannot open Zotero Bases in this window');
+      await owner.ZoteroPane.loadedPromise;
+      if (isAuthorized && !isAuthorized()) return;
+      if (owner.closed || registration !== registered)
+        throw new Error('Cannot open Zotero Bases in this window');
+      const tabs = owner.Zotero_Tabs;
+      if (tabs.selectedIsLibrary) await owner.ZoteroPane.waitForLibraryView(tabs.selectedID);
+      if (isAuthorized && !isAuthorized()) return;
+      if (owner.closed || registration !== registered)
+        throw new Error('Cannot open Zotero Bases in this window');
+      const focused = findExisting(owner);
+      if (focused) {
+        if (focused !== true) await focused;
+        return;
+      }
+      const session = sessionFor(owner);
+      startLibrarySync();
+      if (mode === 'tab') openTab(session);
+      else await openPopup(session);
+    }
     launch = publishLaunchAPI(Zotero, {
       ready: Zotero.initializationPromise,
       focusExisting,
@@ -548,24 +602,20 @@ export function startup({ id, rootURI }: RootData, reason: number): void {
         const owner = isMain(requested) ? requested : Zotero.getMainWindow();
         return isMain(owner) ? owner : null;
       },
-      defaultMode: () => globalPreferences().read().openMode,
-      async open(owner, mode) {
-        if (!isMain(owner)) throw new Error('Cannot open Zotero Bases in this window');
-        await owner.ZoteroPane.loadedPromise;
-        const tabs = owner.Zotero_Tabs;
-        if (tabs.selectedIsLibrary) await owner.ZoteroPane.waitForLibraryView(tabs.selectedID);
-        if (owner.closed || registration !== registered)
-          throw new Error('Cannot open Zotero Bases in this window');
-        const focused = focusExisting(owner);
-        if (focused) {
-          if (focused !== true) await focused;
-          return;
-        }
-        const session = sessionFor(owner);
-        startLibrarySync();
-        if (mode === 'tab') openTab(session);
-        else await openPopup(session);
+      defaultMode,
+      open: (owner, mode) => openIn(owner, mode, focusExisting),
+    });
+    neoWorkspace = registerNeoWorkspace(Zotero, {
+      providerId: id,
+      instanceId: Services.uuid.generateUUID().toString(),
+      api: launch.api,
+      resolveOwner: (window, surface) => resolveNeoWorkspaceOwner(window, surface, isMain),
+      async open(owner, isAuthorized) {
+        await Zotero.initializationPromise;
+        if (registration === registered && isAuthorized())
+          await openIn(owner, defaultMode(), focusOwnedSession, isAuthorized);
       },
+      report: (error) => Zotero.logError(error),
     });
     paneRegistration = paneRegistration
       .then(async () => {
@@ -593,7 +643,8 @@ export function startup({ id, rootURI }: RootData, reason: number): void {
       })
       .catch((error) => Zotero.logError(error));
   } catch (error) {
-    registered.destruct();
+    if (registration === registered) shutdown();
+    else guarded(() => registered.destruct());
     throw error;
   }
 }
@@ -620,8 +671,13 @@ export function shutdown(): void {
   openAtStartup = false;
   notes?.dispose();
   notes = undefined;
+  // Command withdrawal synchronously refreshes an open Neo palette. It must
+  // not rediscover this retiring instance as a legacy Bases installation.
   launch?.dispose();
   launch = undefined;
+  const previousNeo = neoWorkspace;
+  neoWorkspace = undefined;
+  if (previousNeo) guarded(previousNeo.dispose);
   if (Zotero[PANE_MOUNT] === mountPreferencePane) delete Zotero[PANE_MOUNT];
   for (const dispose of preferenceMounts.values()) guarded(dispose);
   const pane = paneID;
@@ -630,7 +686,17 @@ export function shutdown(): void {
   globalStore = undefined;
   const previous = menu;
   menu = undefined;
-  if (previous) guarded(() => void Zotero.MenuManager.unregisterMenu(previous));
+  if (previous) {
+    guarded(() => void Zotero.MenuManager.unregisterMenu(previous));
+    // Explicit unregister leaves previously shown Tools menu nodes cached in Zotero 11.
+    guarded(() => {
+      for (const owner of Zotero.getMainWindows()) {
+        for (const item of owner.document.querySelectorAll('.zotero-custom-menu-item')) {
+          if (item.classList.contains(previous)) item.remove();
+        }
+      }
+    });
+  }
   for (const owner of sessions.keys()) closeSession(owner, true);
   const sync = librarySync;
   librarySync = undefined;

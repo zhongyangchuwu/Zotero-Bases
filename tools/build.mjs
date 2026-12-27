@@ -40,9 +40,11 @@ const files = [
 ];
 const template = JSON.parse(manifest);
 const { version } = JSON.parse(pkg);
+if (template.version !== version) throw new Error('The package and manifest versions differ');
+const targets = releaseTargets(version);
 await mkdir('build', { recursive: true });
 const sums = [];
-for (const [index, target] of releaseTargets(version).entries()) {
+for (const [index, target] of targets.entries()) {
   const manifest = releaseManifest(template, version, target);
   const xpi = zip([
     ...files,

@@ -16,7 +16,11 @@ const zotero = {
   strict_min_version: '11.0',
   strict_max_version: '11.*',
 };
-const manifest = { version: '0.2.0', applications: { zotero } };
+const manifest = {
+  version: '0.2.0',
+  browser_specific_settings: { gecko: { ...zotero } },
+  applications: { zotero },
+};
 const bytes = Buffer.from('abc');
 
 describe('Zotero update feed', () => {
@@ -51,11 +55,24 @@ describe('Zotero update feed', () => {
     ).toThrow(/update_url/u);
   });
 
+  it('refuses to publish when the compatibility fields disagree', () => {
+    expect(() =>
+      createUpdateFeed(
+        {
+          ...manifest,
+          browser_specific_settings: { gecko: { ...zotero, strict_max_version: '12.*' } },
+        },
+        bytes,
+      ),
+    ).toThrow(/compatibility bounds/u);
+  });
+
   it.each(['0.2.0-beta.1', '0.2.0-rc.1'])('publishes %s only to Beta', (version) => {
     const [target] = releaseTargets(version);
     expect(releaseTargets(version).map(({ feed }) => feed)).toEqual(['updates-beta.json']);
     const packed = releaseManifest(manifest, version, target);
     expect(packed.applications.zotero.update_url).toBe(betaURL);
+    expect(packed.browser_specific_settings.gecko).toEqual(packed.applications.zotero);
     expect(createUpdateFeed(packed, bytes).addons[id].updates[0]).toMatchObject({
       version,
       update_link: `${releases}/download/v${version}/zotero-bases-${version}.xpi`,
@@ -70,12 +87,13 @@ describe('Zotero update feed', () => {
     expect(beta.feed).toBe('updates-beta.json');
     const packed = releaseManifest(manifest, version, beta);
     expect(packed.applications.zotero.update_url).toBe(betaURL);
+    expect(packed.browser_specific_settings.gecko).toEqual(packed.applications.zotero);
     expect(createUpdateFeed(packed, bytes).addons[id].updates[0].update_link).toBe(
       `${releases}/download/v${version}/zotero-bases-${version}-beta-channel.xpi`,
     );
   });
 
-  it.each(['0.02.0', '0.2.0/other', '0.2.0-alpha.1'])(
+  it.each(['0.02.0', '0.2.0/other', '0.2.0-alpha.1', '0.2.0-beta', '0.2.0-rc', '0.2.0\n'])(
     'rejects an unsupported release version: %s',
     (version) => {
       expect(() => releaseTargets(version)).toThrow(/release version/u);
@@ -86,5 +104,10 @@ describe('Zotero update feed', () => {
     const order = ['0.2.0-beta.2', '0.2.0-beta.10', '0.2.0-rc.1', '0.2.0', '0.2.1-beta.1'];
     expect([...order].reverse().sort(compareReleaseVersions)).toEqual(order);
     expect(compareReleaseVersions('0.2.0', '0.2.0')).toBe(0);
+  });
+
+  it('orders a numbered candidate after the existing unnumbered Beta history', () => {
+    expect(compareReleaseVersions('0.7.0-beta.1', '0.7.0-beta')).toBeGreaterThan(0);
+    expect(compareReleaseVersions('0.7.0-beta', '0.7.0')).toBeLessThan(0);
   });
 });

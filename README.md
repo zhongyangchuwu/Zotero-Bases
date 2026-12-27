@@ -38,6 +38,8 @@ npm run audit:phase2
 
 打开 `build/ui-audit-native-parity/index.html` 查看原生文库验收记录，或打开 `build/ui-audit-phase2/index.html` 查看摘要流、画廊、筛选与导出验收记录。后者会重新启动 Zotero，验证同一 Profile 中的缩略图缓存。
 
-联调 Zotero Neo 1.0.0 离线版时运行 `npm run audit:dual`。需要 `pdftotext`、`../Zotero-Neo-reader/build/zotero-neo-1.0.0-full.xpi` 和 `../figure-lab/Vault/dev` 中的原版 paper-06、paper-04。可用 `NEO_XPI` 和 `WORKBENCH_VAULT` 指定其他路径。每次都从空文库开始，截图和实测记录见 `build/ui-audit-dual-plugin/index.html`。
+联调 Neo Host v1 时先在 `../Zotero-Neo` 运行 `npm run build:xpi`，再回到 Bases 目录运行 `npm run audit:dual`。验收分别在两个空白 Profile 中先启 Neo、先启 Bases，默认使用 `../Zotero-Neo/build/zotero-neo.xpi`、`../figure-lab/Vault/dev` 中的原版 paper-06 和 paper-04，以及 `../pdf-figures/build/v4/vision/model.onnx`。可用 `NEO_XPI`、`WORKBENCH_VAULT`、`WORKBENCH_MODEL` 覆盖。截图与实测记录见 `build/ui-audit-ecosystem/index.html`。
+
+复验 Neo 1.0.0 离线版时，安装 `pdftotext`，运行 `NEO_XPI=../Zotero-Neo/build/zotero-neo-1.0.0-full.xpi node tools/native-audit.mjs --dual-archive`。若离线包已归档，用实际路径替换 `NEO_XPI`。
 
 [AGPL-3.0](LICENSE)

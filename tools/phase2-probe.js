@@ -41,7 +41,7 @@ globalThis.phase2 = async function () {
     await frames();
   }
   const clip = () => Zotero.Utilities.Internal.getClipboard('text/plain');
-  const dir = `${Zotero.Profile.dir}/zotero-bases-page-cache-v1`;
+  const dir = `${Zotero.Profile.dir}/zotero-bases/page-cache-v1`;
   const cacheFiles = async () =>
     (await IOUtils.getChildren(dir)).filter((path) => path.endsWith('.thumb'));
   const thumb = (id) => card(id)?.querySelector('.zb-reading-cover[data-ready] img');
