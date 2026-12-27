@@ -16,6 +16,9 @@
     "build": "node tools/build.mjs",
     "audit:native": "node tools/native-audit.mjs",
     "audit:phase2": "node tools/native-audit.mjs --phase2",
+    "audit:triage": "node tools/native-audit.mjs --triage",
+    "audit:polish": "node tools/native-audit.mjs --polish",
+    "audit:export": "node tools/native-audit.mjs --export",
     "audit:dual": "node tools/native-audit.mjs --dual",
     "verify": "npm run format:check && npm run typecheck && npm run lint && npm test && npm run build && node tools/check-xpi.mjs"
   },

@@ -1,4 +1,4 @@
-/* global Zotero, Services, IOUtils, Cc, Ci, Cu, plan, owner, doc, win, result, q, all, get, until, wait, frames, shot, check, row, clickAction, action, key, input, change, context, drag, count, current, line, scopeID, settings, configure, resize, seed, collection, article, members, closeEditor, findEditor, roots, info, dbValue, externalListeners */
+/* global Zotero, Services, IOUtils, Cc, Ci, Cu, plan, owner, doc, win, result, q, all, get, until, wait, frames, shot, check, row, select, clickAction, action, key, input, change, context, drag, count, current, line, scopeID, settings, configure, resize, seed, collection, article, members, closeEditor, findEditor, roots, info, dbValue, externalListeners */
 // Concatenated only into the offline acceptance add-on, never the product XPI.
 globalThis.phase2 = async function () {
   const surface = get('.zb-workspace');
@@ -196,9 +196,15 @@ globalThis.phase2 = async function () {
       all('.zb-quick-pin').length === 1,
     'native-only library restored',
   );
-  await layout('digest');
   const firstID = first.id,
     secondID = second.id;
+  // Removing the pin preserves the last filtered row as the scroll anchor.
+  // Bring the abstract fixture into the virtual window before selecting it.
+  get('.zb-table-wrap').scrollTop = 0;
+  await until(() => row(firstID), 'mount the abstract fixture at the start of the table');
+  select(firstID);
+  await layout('digest');
+  check(doc.activeElement === card(firstID), '表格切到摘要流保留当前论文焦点', firstID);
   const reading = () => get('.zb-reading');
   const abstract = () => get('.zb-reading-abstract', card(firstID));
   const toggleSummary = () => get('[data-reading-action="abstract"]', card(firstID)).click();
@@ -559,6 +565,11 @@ globalThis.phase2 = async function () {
   const outputs = {};
   for (const format of ['markdown', 'latex', 'csv']) {
     if (!q('.zb-review-menu')) clickAction('export');
+    const scope = get('[data-export="scope"]');
+    if (scope.value !== 'all') change(scope, 'all');
+    change(get('[data-export="format"]'), format);
+    const reference = get('.zb-review-column[data-column="citationKey"] input');
+    if (reference.checked !== (format === 'latex')) reference.click();
     const prev = clip();
     get(`[data-export="copy-${format}"]`).click();
     const text = await until(() => clip() && clip() !== prev && clip(), `clipboard ${format}`);
@@ -585,10 +596,9 @@ globalThis.phase2 = async function () {
       latex.includes('\\toprule') &&
       latex.includes('\\bottomrule') &&
       latex.includes('\\cite{rivera2025}') &&
-      latex.includes('Chen') &&
-      latex.includes('(2024)') &&
+      /\\cite\{chen[^}]*2024[^}]*\}/i.test(latex) &&
       latex.includes('\\&'),
-    'LaTeX：booktabs、真实引用键、无键回退作者年份',
+    'LaTeX：booktabs、真实引用键、无键回退作者年份键',
     latex,
   );
   check(
@@ -598,7 +608,7 @@ globalThis.phase2 = async function () {
     'CSV：剪贴板 BOM、列顺序、逗号及引号转义',
     { bom: csv.charCodeAt(0), csv },
   );
-  clickAction('export');
+  if (!q('.zb-review-menu')) clickAction('export');
   get('[data-export="note"]').click();
   const review = await until(async () => {
     for (const id of await members(study.id)) {

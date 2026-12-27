@@ -60,6 +60,8 @@ globalThis.onMainWindowLoad = function ({ window }) {
       result.mode = plan.mode;
       result.version = Zotero.version;
       result.build = Services.appinfo.appBuildID;
+      if (plan.triage || plan.exporting)
+        result.processStartedAt = +Services.startup.getStartupInfo().process;
       for (const message of Services.console.getMessageArray()) onConsole(message);
       await run();
     } catch (error) {
@@ -77,6 +79,14 @@ globalThis.onMainWindowLoad = function ({ window }) {
           doc &&
           all('.zb-tree-item').map((node) => [node.dataset.scope, node.getAttribute('aria-label')]),
       };
+      if (plan?.triage && doc)
+        result.failure.triage = {
+          selectedTab: owner.Zotero_Tabs.selectedType,
+          progress: q('.zb-triage-bar')?.textContent,
+          cards: all('.zb-reading-card[data-item-id]').map((node) => node.dataset.itemId),
+          picker: q('.zb-triage-picker input')?.value,
+          commands: all('.zb-command-choice').map((node) => node.dataset.command),
+        };
       if (plan?.dual) {
         const tab = owner.Zotero_Tabs.selectedID;
         const reader = Zotero.Reader.getByTabID(tab);
@@ -112,7 +122,11 @@ globalThis.onMainWindowLoad = function ({ window }) {
     } finally {
       Services.console.unregisterListener(consoleListener);
       await report();
-      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+      Services.startup.quit(
+        plan?.triage || plan?.polish || plan?.exporting
+          ? Ci.nsIAppStartup.eAttemptQuit
+          : Ci.nsIAppStartup.eForceQuit,
+      );
     }
   });
 };
@@ -124,7 +138,8 @@ globalThis.shutdown = function () {
 };
 
 async function shot(name, title, group, view = win) {
-  await wait(180);
+  if (plan.polish || plan.exporting) await frames();
+  else await wait(180);
   if (
     plan.mode === 'tab' &&
     !plan.dual &&
@@ -134,7 +149,11 @@ async function shot(name, title, group, view = win) {
   ) {
     throw new Error(`Workspace lost selection before ${name}: ${owner.Zotero_Tabs.selectedType}`);
   }
-  const image = await view.browsingContext.currentWindowGlobal.drawSnapshot(null, 1.5, '#ffffff');
+  const image = await view.browsingContext.currentWindowGlobal.drawSnapshot(
+    null,
+    plan.polish || plan.exporting ? 1 : 1.5,
+    '#ffffff',
+  );
   const canvas = view.document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
   const { width, height } = image;
   canvas.width = width;
@@ -164,6 +183,44 @@ function key(target, name, options = {}) {
     new win.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...options }),
   );
 }
+
+// Native Gecko events exercise focus, default actions and pointer/keyboard modality.
+globalThis.nativeKeyboard = function () {
+  const keyboard = Cc['@mozilla.org/text-input-processor;1'].createInstance(
+    Ci.nsITextInputProcessor,
+  );
+  return (name, ctrl = false, shift = false) => {
+    if (!keyboard.beginInputTransactionForTests(win))
+      throw new Error('Native keyboard unavailable');
+    const code = name === ' ' ? 'Space' : name.length === 1 ? `Key${name.toUpperCase()}` : name;
+    const keyCode =
+      { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Escape: 27, Tab: 9 }[
+        name
+      ] ?? name.toUpperCase().charCodeAt(0);
+    const modifiers = [];
+    if (ctrl)
+      modifiers.push(
+        new win.KeyboardEvent('', { key: 'Control', code: 'ControlLeft', keyCode: 17 }),
+      );
+    if (shift)
+      modifiers.push(new win.KeyboardEvent('', { key: 'Shift', code: 'ShiftLeft', keyCode: 16 }));
+    const event = new win.KeyboardEvent('', {
+      key: name,
+      code,
+      keyCode,
+      ctrlKey: ctrl,
+      shiftKey: shift,
+    });
+    for (const modifier of modifiers) keyboard.keydown(modifier);
+    try {
+      keyboard.keydown(event);
+      keyboard.keyup(event);
+    } finally {
+      for (const modifier of modifiers.reverse()) keyboard.keyup(modifier);
+    }
+  };
+};
+
 function context(target) {
   const { x, y } = target.getBoundingClientRect();
   const accepted = !target.dispatchEvent(
@@ -272,6 +329,19 @@ async function inTrash(id) {
 async function containsExactly(id, expected) {
   return JSON.stringify(await members(id)) === JSON.stringify([...expected].sort((a, b) => a - b));
 }
+globalThis.annotation = async function (pdf, index, pageIndex) {
+  const x = 44 + index * 13;
+  return Zotero.Annotations.saveFromJSON(pdf, {
+    key: Zotero.DataObjectUtilities.generateKey(),
+    type: 'highlight',
+    text: `Native fixture highlight ${index + 1}`,
+    comment: '',
+    color: '#ffd400',
+    pageLabel: String(pageIndex + 1),
+    sortIndex: `${String(pageIndex).padStart(5, '0')}|${String(index).padStart(6, '0')}|00000`,
+    position: { pageIndex, rects: [[x, 546, x + 13, 561]] },
+  });
+};
 async function seed() {
   const project = await collection('Field studies');
   const nested = await collection('Urban habitats', project.id);
@@ -1238,6 +1308,18 @@ async function run() {
     { version: Zotero.version, uri: doc.documentURI, tab: owner.Zotero_Tabs.selectedType },
   );
   await resize(1640, 1010);
+  if (plan.exporting) {
+    await globalThis.exportAudit();
+    return;
+  }
+  if (plan.polish) {
+    await globalThis.polishAudit();
+    return;
+  }
+  if (plan.triage) {
+    await globalThis.triageAudit();
+    return;
+  }
   if (plan.dual) {
     await globalThis.dualAudit();
     return;

@@ -10,6 +10,17 @@ const client = resolve(process.env.ZOTERO_DIR || 'build/host/app');
 const archive = process.argv.includes('--dual-archive');
 const ecosystem = process.argv.includes('--dual');
 if (archive && ecosystem) throw new Error('Select either --dual or --dual-archive.');
+const triage = process.argv.includes('--triage');
+const polish = process.argv.includes('--polish');
+const exporting = process.argv.includes('--export');
+if (exporting && (archive || ecosystem || triage || polish || process.argv.includes('--phase2')))
+  throw new Error('Select --export on its own.');
+const picker = exporting && (await import('./export-check.mjs'));
+const baseline = polish && process.argv.includes('--before');
+if (polish && (archive || ecosystem || triage || process.argv.includes('--phase2')))
+  throw new Error('Select --polish on its own.');
+if (triage && (archive || ecosystem || process.argv.includes('--phase2')))
+  throw new Error('Select --triage on its own.');
 const dual = archive || ecosystem;
 const xvfb = process.env.XVFB_ROOT
   ? resolve(process.env.XVFB_ROOT)
@@ -21,19 +32,31 @@ const xvfb = process.env.XVFB_ROOT
 const xpi = resolve(process.env.BASES_XPI || 'build/zotero-bases.xpi');
 const phase2 = !dual && process.argv.includes('--phase2');
 const output = resolve(
-  ecosystem
-    ? 'build/ui-audit-ecosystem'
-    : archive
-      ? 'build/ui-audit-dual-plugin'
-      : phase2
-        ? 'build/ui-audit-phase2'
-        : 'build/ui-audit-native-parity',
+  exporting
+    ? 'build/ui-audit-export'
+    : polish
+      ? `build/ui-audit-polish${baseline ? '/before' : ''}`
+      : ecosystem
+        ? 'build/ui-audit-ecosystem'
+        : archive
+          ? 'build/ui-audit-dual-plugin'
+          : triage
+            ? 'build/ui-audit-triage'
+            : phase2
+              ? 'build/ui-audit-phase2'
+              : 'build/ui-audit-native-parity',
 );
-const label = dual
-  ? 'Bases × Neo · 跨插件科研闭环'
-  : phase2
-    ? 'Phase 2 · 摘要流、画廊与综述'
-    : '原生文库工作区';
+const label = exporting
+  ? '矩阵与综述导出'
+  : polish
+    ? '压力库 · 几何、对比度与键盘'
+    : dual
+      ? 'Bases × Neo · 跨插件科研闭环'
+      : triage
+        ? '阅读进度与文献分诊'
+        : phase2
+          ? 'Phase 2 · 摘要流、画廊与综述'
+          : '原生文库工作区';
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
 const productID = manifest.applications.zotero.id;
 const driverID = 'workspace-audit@local.invalid';
@@ -61,6 +84,23 @@ const driver = zip([
     Buffer.concat([
       await readFile('tools/native-probe.js'),
       ...(phase2 ? [Buffer.from('\n'), await readFile('tools/phase2-probe.js')] : []),
+      ...(triage ? [Buffer.from('\n'), await readFile('tools/triage-probe.js')] : []),
+      ...(polish || exporting
+        ? [
+            Buffer.from('\n'),
+            await readFile('tools/polish-geometry.js'),
+            Buffer.from('\n'),
+            await readFile('tools/polish-probe.js'),
+          ]
+        : []),
+      ...(exporting
+        ? [
+            Buffer.from('\n'),
+            await readFile('tools/export-geometry.js'),
+            Buffer.from('\n'),
+            await readFile('tools/export-probe.js'),
+          ]
+        : []),
       ...(ecosystem
         ? [
             Buffer.from(
@@ -87,7 +127,7 @@ console.log('Isolated profile:', run);
 await mkdir(`${run}/audit`);
 if (!dual) await writeFile(`${run}/article.pdf`, article());
 
-function article(index = 0, linked = false) {
+function article(index = 0, linked = false, pages = 2) {
   const [accent, title] = [
     ['0.04 0.34 0.40', 'A field guide to urban biodiversity'],
     ['0.26 0.29 0.59', 'Adaptive design for habitat surveys'],
@@ -142,9 +182,11 @@ function article(index = 0, linked = false) {
     '',
   ].join('\n');
   const second = '1 0 0 rg 0 0 612 792 re f\n';
+  const continuation = Array.from({ length: pages - 2 }, (_, i) => 9 + 2 * i);
+  const kids = [3, 7, ...continuation].map((id) => `${id} 0 R`).join(' ');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 2 /Kids [3 0 R 7 0 R] >>',
+    `<< /Type /Pages /Count ${pages} /Kids [${kids}] >>`,
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents 5 0 R${linked ? ' /Annots [9 0 R 10 0 R]' : ''} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
@@ -157,6 +199,13 @@ function article(index = 0, linked = false) {
           '<< /Type /Annot /Subtype /Link /Rect [250 601 390 620] /Border [0 0 0] /A << /S /URI /URI (https://example.invalid/) >> >>',
         ]
       : []),
+    ...continuation.flatMap((id, index) => {
+      const page = stream.replace(line(551, 31, 10, '1'), line(551, 31, 10, String(index + 3)));
+      return [
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 6 0 R >> >> /Contents ${id + 1} 0 R >>`,
+        `<< /Length ${page.length} >>\nstream\n${page}endstream`,
+      ];
+    }),
   ];
   let pdf = '%PDF-1.4\n';
   let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
@@ -171,7 +220,18 @@ const table = {
   id: 'articles',
   name: 'Articles',
   scope: 'user',
-  columns: ['title', 'creators', 'year', 'pdf', 'notesCount', 'attachmentsCount', 'tags', 'source'],
+  columns: exporting
+    ? ['title', 'year', 'source', 'pdf']
+    : [
+        'title',
+        'creators',
+        'year',
+        'pdf',
+        'notesCount',
+        'attachmentsCount',
+        'tags',
+        ...(triage ? [] : ['source']),
+      ],
   columnWidths: {
     title: 305,
     creators: 155,
@@ -195,6 +255,7 @@ mkdir -m 1777 /tmp/.X11-unix
 coproc DISPLAY_SERVER { LD_LIBRARY_PATH=/xvfb/usr/lib /usr/bin/Xvfb -displayfd 1 -screen 0 1920x1200x24 -nolisten tcp -extension GLX 2>/run/xvfb.log; }
 read -r -t 10 -u "\${DISPLAY_SERVER[0]}" display
 export DISPLAY=:$display
+${picker ? picker.pickerScript : ''}
 ${dual ? dualMeter : ''}
 ${ecosystem ? ecosystemRdp : 'exec /zotero/zotero -no-remote -profile /run/profile -debug-text > /run/zotero.log 2>&1'}
 `;
@@ -206,8 +267,17 @@ async function runProfile(mode, restart = false, order) {
   await mkdir(`${path}/data`, { recursive: true });
   const extra = dual ? await prepareDual(path, order) : {};
   if (order === 'bases-first') await writeFile(`${path}/reader-links.pdf`, article(0, true));
+  if (polish) {
+    for (const [index, pages] of [100, 12, 8, 14].entries())
+      await writeFile(`${path}/reading-${pages}.pdf`, article(index, false, pages));
+  }
   if (phase2 && !restart) {
     for (let i = 1; i <= 4; i++) await writeFile(`${path}/paper-${i}.pdf`, article(i));
+  }
+  if (triage && !restart) {
+    await Promise.all(
+      [11, 14].map((pages) => writeFile(`${path}/reading-${pages}.pdf`, article(0, false, pages))),
+    );
   }
   const prefs = {
     'app.update.enabled': false,
@@ -241,13 +311,18 @@ async function runProfile(mode, restart = false, order) {
     'intl.locale.requested': 'en-US',
     'browser.theme.toolbar-theme': 1,
     'extensions.zotero.debug.level': 4,
-    'extensions.zotero-bases.preferences.v1': JSON.stringify({
-      language: 'en-US',
-      openOnStartup: true,
-      openMode: mode,
+    ...(!((triage || exporting) && restart) && {
+      'extensions.zotero-bases.preferences.v1': JSON.stringify({
+        language: 'en-US',
+        openOnStartup: true,
+        openMode: mode,
+        ...((polish || exporting) && {
+          shell: { leftOpen: true, rightOpen: true, leftWidth: 190, rightWidth: 300 },
+        }),
+      }),
+      'extensions.zotero-bases.schema.v1': '[]',
+      'extensions.zotero-bases.views.v1': JSON.stringify({ views: [table], active: table.id }),
     }),
-    'extensions.zotero-bases.schema.v1': '[]',
-    'extensions.zotero-bases.views.v1': JSON.stringify({ views: [table], active: table.id }),
   };
   await Promise.all([
     ...(!restart
@@ -274,6 +349,9 @@ async function runProfile(mode, restart = false, order) {
         table,
         phase2,
         restart,
+        triage,
+        polish,
+        exporting,
         dual,
         ecosystem: order,
         sha256,
@@ -347,6 +425,7 @@ async function runProfile(mode, restart = false, order) {
       '--bind',
       `${run}/audit`,
       '/audit',
+      ...(picker ? await picker.pickerMount() : []),
       ...(dual ? [] : ['--ro-bind', `${run}/article.pdf`, '/article.pdf']),
       '--ro-bind',
       client,
@@ -358,7 +437,7 @@ async function runProfile(mode, restart = false, order) {
       '-c',
       sandbox,
     ],
-    { stdio: 'inherit', timeout: dual ? 360000 : 150000, killSignal: 'SIGKILL' },
+    { stdio: 'inherit', timeout: dual || polish ? 360000 : 150000, killSignal: 'SIGKILL' },
   );
   if (result.error) throw result.error;
   if (result.status !== 0)
@@ -389,12 +468,13 @@ async function runProfile(mode, restart = false, order) {
     report.failure ||
     report.issues?.length ||
     report.errors.length ||
-    (order && report.hostErrors.length) ||
+    ((order || triage || polish || exporting) && report.hostErrors.length) ||
     report.removeController ||
     !registered ||
     watchers.size
   ) {
     console.error(report.failure, report.issues, report.errors, report.notifierLog, {
+      ...((triage || polish || exporting) && { hostErrors: report.hostErrors }),
       removeController: report.removeController,
     });
     throw new Error(
@@ -408,9 +488,22 @@ const reports = ecosystem
   ? [await runProfile('tab', false, 'bases-first'), await runProfile('tab', false, 'neo-first')]
   : [
       await runProfile('tab'),
-      ...(archive ? [] : [phase2 ? await runProfile('tab', true) : await runProfile('window')]),
+      ...(archive || polish
+        ? []
+        : [
+            phase2 || triage || exporting
+              ? await runProfile('tab', true)
+              : await runProfile('window'),
+          ]),
     ];
+if ((triage || exporting) && !(reports[1].processStartedAt > reports[0].processStartedAt))
+  throw new Error(`Missing a fresh Zotero process for the restart. Diagnostics: ${run}`);
 const [main] = reports;
+if (picker) {
+  await mkdir(output, { recursive: true });
+  main.files = await picker.checkExports(`${run}/audit`, output);
+  await copyFile(`${run}/tab/picker.log`, `${output}/picker.log`);
+}
 const checks = reports.flatMap((report) => report.checks);
 const shots = reports.flatMap((report) => report.shots);
 const escaped = (value) =>
@@ -423,10 +516,25 @@ const html = `<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name
 <title>Zotero Bases · ${label}</title>
 <style>
 :root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif;background:light-dark(#f3f5f7,#14171b);color:light-dark(#202935,#e7ecf0)}body{max-width:1600px;margin:0 auto;padding:3vw}h1{font-weight:640;letter-spacing:-.03em;line-height:1.15}header,details,figure{background:light-dark(white,#222831);border:1px solid light-dark(#dce1e7,#3a424e);border-radius:12px;margin:0 0 20px;padding:1.2em}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,590px),1fr));gap:18px}section figure{margin:0}img{display:block;width:100%;height:auto}figcaption,summary{font-weight:600;margin-bottom:.65em}small{float:right;color:light-dark(#566476,#c4cbd4);font-weight:400}a{color:light-dark(#245a9f,#9fbef8)}code{overflow-wrap:anywhere;white-space:pre-wrap}summary{cursor:pointer}header p{margin:0}strong{color:light-dark(#126f53,#6ad6aa)}li{margin-bottom:.45em}
+${exporting ? '.files{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));margin-bottom:20px}' : ''}
 </style>
 <header><p>ZOTERO BASES　/　${escaped(manifest.version)}${dual ? `　×　ZOTERO NEO　/　${escaped(archive ? '1.0.0 FULL' : main.packages.neo.version)}` : ''}</p><h1>${label} · 视觉验收</h1><p>Zotero ${escaped(main.version)} · Linux / Xvfb · 独立离线 Profile · <strong>${checks.length} 项通过</strong> · 插件控制台错误 0 · removeController 0 · <a href="results.json">原始记录</a></p><code>SHA-256　${sha256}</code>${dual ? `<br><code>Neo SHA-256　${main.neoHash}</code>${reports.map(({ mode, tree }) => `<p>${escaped(mode)} · 进程树峰值 RSS ${tree.peakMiB} MiB · <a href="rss${ecosystem ? `-${mode}` : ''}.tsv">${tree.samples} 次采样</a></p>`).join('')}` : ''}</header>
+${
+  exporting
+    ? `<section class="files">${main.files
+        .map(({ file, bytes, proof }) => {
+          const pdf = file.endsWith('.tex')
+            ? 'latex.pdf'
+            : file.endsWith('.typ')
+              ? 'typst.pdf'
+              : '';
+          return `<figure><figcaption><a href="${file}">${file}</a> · ${bytes} B${pdf ? ` · <a href="${pdf}">编译 PDF</a>` : ''}</figcaption>预览、剪贴板、文件一致<br>${escaped(proof)}</figure>`;
+        })
+        .join('')}</section>`
+    : ''
+}
 <details><summary>展开数据库、交互和清理证据</summary><ol>${checks.map(({ name, evidence }) => `<li>${escaped(name)}　<code>${escaped(JSON.stringify(evidence))}</code></li>`).join('')}</ol></details>
-${(dual
+${(dual || triage || polish || exporting
   ? [...new Set(shots.map(({ group }) => group))]
   : phase2
     ? ['学术视图', '筛选与命令', '综述导出', '主题对照', '响应式布局', '大库与缓存']
@@ -451,15 +559,29 @@ if (dual)
     ),
   );
 await Promise.all(shots.map(({ file }) => copyFile(`${run}/audit/${file}`, `${output}/${file}`)));
-await writeFile(
-  `${output}/results.json`,
-  JSON.stringify({ checks: checks.length, sha256, bytes: packageBytes.length, reports }, null, 2) +
-    '\n',
-);
-await writeFile(`${output}/index.html`, html);
+const data = { checks: checks.length, sha256, bytes: packageBytes.length, reports };
+await writeFile(`${output}/results.json`, JSON.stringify(data, null, 2) + '\n');
+if (polish && !baseline) {
+  const { polishReport } = await import('./polish-report.mjs');
+  const before = JSON.parse(await readFile(`${output}/before/results.json`, 'utf8'));
+  await writeFile(`${output}/index.html`, polishReport(before, data));
+} else await writeFile(`${output}/index.html`, html);
 for (const report of reports)
   await copyFile(`${run}/audit/zotero-${report.mode}.log`, `${output}/zotero-${report.mode}.log`);
 await rm(run, { recursive: true });
+if (polish) {
+  const faults = main.polish.flatMap(({ key, metrics, focus }) => [
+    ...metrics.flatMap(({ view, violations }) => violations.map((v) => ({ key, view, ...v }))),
+    ...focus.filter(({ ok }) => !ok).map((v) => ({ key, ...v })),
+  ]);
+  console.log(
+    `${baseline ? 'BEFORE' : 'AFTER'} · ${main.polish.length} cases · ${faults.length} findings`,
+  );
+  if (faults.length && !baseline) {
+    console.error(faults.slice(0, 8));
+    throw new Error(`Polish audit failed. Diagnostics: ${output}/results.json`);
+  }
+}
 console.log(
-  `PASS ${checks.length} native checks; ${shots.length} screenshots: ${output}/index.html`,
+  `${baseline ? 'BASELINE' : 'PASS'} ${checks.length} native checks; ${shots.length} screenshots: ${output}/index.html`,
 );
