@@ -23,6 +23,8 @@ describe('TableKeys', () => {
     ['ArrowRight', 'right'],
     ['ArrowDown', 'down'],
     ['ArrowUp', 'up'],
+    ['j', 'down'],
+    ['k', 'up'],
     ['Enter', 'activate'],
     ['Escape', 'escape'],
   ])('maps %s to %s', (input, command) => {
@@ -36,6 +38,8 @@ describe('TableKeys', () => {
       ['ArrowRight', 'right'],
       ['ArrowDown', 'down'],
       ['ArrowUp', 'up'],
+      ['j', 'down'],
+      ['k', 'up'],
     ] as const) {
       expect(keys.handle(key(input, { repeat: true }))).toBe(command);
     }
@@ -62,7 +66,7 @@ describe('TableKeys', () => {
 
   it('leaves the removed shortcuts and unsupported keys to their native behavior', () => {
     const keys = new TableKeys();
-    for (const input of ['h', 'j', 'k', 'l', 'x', 'o', 'i', 'g', 'g', 'G', '/']) {
+    for (const input of ['h', 'l', 'x', 'o', 'i', 'g', 'G', '/']) {
       expect(keys.handle(key(input))).toBeUndefined();
     }
     for (const input of ['PageUp', 'PageDown', '?']) {
@@ -75,7 +79,7 @@ describe('TableKeys', () => {
 
   it('leaves modified keys and both forms of composition untouched', () => {
     const keys = new TableKeys();
-    for (const input of ['ArrowLeft', 'ArrowDown', 'Enter', 'Escape', '0', '1']) {
+    for (const input of ['ArrowLeft', 'ArrowDown', 'j', 'k', 'Enter', 'Escape', '0', '1']) {
       for (const flags of [
         { ctrlKey: true },
         { altKey: true },

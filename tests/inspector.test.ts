@@ -276,6 +276,8 @@ describe('detail inspector', () => {
     const { render, root, field, native, setInfo } = fixture();
     render();
     await flush();
+    const heading = root.querySelector<HTMLElement>('.zb-inspector-title')!;
+    expect(heading.title).toBe('Native title');
     const title = field('title');
     const body = root.querySelector<HTMLElement>('[role="tabpanel"]')!;
     expect(title.namespaceURI).toBe('http://www.w3.org/1999/xhtml');
@@ -292,6 +294,7 @@ describe('detail inspector', () => {
     });
     render();
     await flush();
+    expect(heading.title).toBe('External title');
     expect(document.activeElement).toBe(title);
     expect(title.value).toBe('Working draft');
     expect([title.selectionStart, title.selectionEnd]).toEqual([2, 7]);

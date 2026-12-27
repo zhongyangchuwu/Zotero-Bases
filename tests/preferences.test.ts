@@ -192,7 +192,7 @@ describe('preferences pane', () => {
     try {
       await vi.waitFor(() => {
         for (const surface of surfaces) {
-          expect(author(surface)?.textContent).toBe('Ada Lovelace et al.');
+          expect(author(surface)?.textContent).toBe('Ada Lovelace et al. (+2)');
         }
       });
 

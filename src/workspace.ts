@@ -52,6 +52,7 @@ import { readingToolsCSS } from './reading-tools.css';
 import { createReviewMenu } from './review-menu';
 import type { ReviewHost } from './review-native';
 import type { ReviewData } from './review-export';
+import { withChevron } from './select-chevron';
 import { scopeCustomCSS } from './custom-css';
 import { createFieldIcon } from './field-icons';
 import { frozenColumns, horizontalReveal, type FrozenColumns } from './frozen-columns';
@@ -79,6 +80,8 @@ import { mountSyncBadge } from './sync-controls';
 import { workspaceCSS } from './workspace.css';
 import { TableKeys, type TableCommand } from './table-keys';
 import { resolveTagColors } from './tag-colors';
+import { createTriageControls } from './triage-workspace';
+import { triageCSS } from './triage.css';
 import { createViewDefaults } from './view-defaults';
 import { flattenRows, VirtualLayout, type VirtualRow } from './virtual-layout';
 
@@ -91,6 +94,8 @@ const PALETTE = ['amber', 'red', 'green', 'sky', 'violet', 'rose', 'orange', 'ne
 const RATING_VALUES = ['1', '2', '3', '4', '5'] as const;
 const GRID_CONTROLS = '.zb-link-control, .zb-url-edit, [data-rating]';
 const EDITABLE_KEYS = 'input:not([type=checkbox]), textarea, select, [contenteditable], .zb-editor';
+const TRIAGE_EXEMPT =
+  'input, textarea, select, [contenteditable], .zb-editor, [role="textbox"], [role="combobox"], [role="dialog"], [role="alertdialog"], [role="menu"], dialog, [role="separator"], [role="tablist"]';
 
 const PROPERTY_TYPES: readonly PropertyType[] = [
   'text',
@@ -113,6 +118,7 @@ const words = {
   switchToDigest: ['Switch to digest view', '切换为摘要流视图'],
   switchToGallery: ['Switch to gallery view', '切换为画廊视图'],
   abstracts: ['Abstracts', '摘要'],
+  readingBars: ['Show reading progress bars', '显示阅读进度微条'],
   gallerySize: ['Card size', '卡片大小'],
   aggregate: ['Statistics', '统计'],
   mean: ['Average', '平均值'],
@@ -300,7 +306,13 @@ const words = {
   bulkSet: ['Set value', '设置值'],
   bulkClear: ['Clear property values', '清除属性值'],
   bulkTag: ['Bulk tag', '批量编辑的标签'],
-  noItems: ['No matching items', '没有匹配条目'],
+  noItems: ['No matching items. Try changing the filters.', '没有匹配的条目。请调整筛选条件。'],
+  noSearchResults: [
+    'No search results. Press Esc to clear the search.',
+    '没有搜索结果。按 Esc 清空搜索。',
+  ],
+  emptyCollection: ['This collection is empty.', '这个分类还没有条目。'],
+  emptyScope: ['No items in this view.', '此视图中没有条目。'],
   noColumns: ['No visible columns. Choose columns above.', '没有可见列，请在上方选择要显示的列。'],
   loadError: ['Items could not be loaded.', '无法加载条目。'],
   retry: ['Retry', '重试'],
@@ -338,7 +350,7 @@ interface WorkspaceOptions extends NativeControls {
   sync?: SyncPort;
   global?: GlobalPreferenceStore;
   openPreferences?: () => void;
-  linkActions?: { open(url: string): void; copy(text: string): void };
+  linkActions?: { open(url: string): void; copy(text: string): void | boolean };
   thumbnail?: Parameters<typeof createReadingCards>[1]['thumbnail'];
   review?: ReviewHost;
   openNote?(id: number): Promise<void>;
@@ -460,6 +472,8 @@ function mountWorkspaceSurface(
   let cardRevision = 0;
   const pendingRenders = new Map<HTMLElement, EventListener>();
   const cells = createCellRenderers(doc, {
+    language: options.language,
+    showReadingProgress: () => !activeView().hideReadingProgress,
     text: t,
     authorFormat: () => globals.authorFormat,
     columnName,
@@ -525,12 +539,6 @@ function mountWorkspaceSurface(
     return node;
   }
 
-  function withChevron(field: HTMLSelectElement): HTMLSpanElement {
-    const wrapper = element('span', 'zb-select-chevron');
-    wrapper.append(field);
-    return wrapper;
-  }
-
   function input(label: string, value = ''): HTMLInputElement {
     const node = element('input');
     named(node, label);
@@ -593,7 +601,8 @@ function mountWorkspaceSurface(
     inspectorCSS +
     libraryActionsCSS +
     readingCardsCSS +
-    readingToolsCSS;
+    readingToolsCSS +
+    triageCSS;
   const customStyle = element('style');
   const surface = element('section', 'zb-workspace');
   surface.tabIndex = -1;
@@ -697,7 +706,15 @@ function mountWorkspaceSurface(
   columnSearch.className = 'zb-column-search';
   columnSearch.placeholder = t('searchColumns');
   const columnList = element('div', 'zb-pane-list');
-  columnPane.append(columnSearch, columnList);
+  const readingBars = input(t('readingBars'));
+  readingBars.type = 'checkbox';
+  readingBars.dataset.action = 'reading-progress';
+  readingBars.addEventListener('change', () =>
+    updateView({ hideReadingProgress: !readingBars.checked }),
+  );
+  const barSetting = element('label', 'zb-line zb-reading-setting');
+  barSetting.append(readingBars, t('readingBars'));
+  columnPane.append(columnSearch, barSetting, columnList);
   columnSearch.addEventListener('input', renderColumns);
   const propertyPane = createPane(t('properties'));
   const sortTool = tool(t('sort'), sortPane);
@@ -787,7 +804,7 @@ function mountWorkspaceSurface(
   const status = element('p', 'zb-status');
   status.setAttribute('role', 'status');
   status.hidden = true;
-  const retry = button(t('retry'), () => refresh());
+  const retry = button(t('retry'), () => refresh(), 'zb-retry');
   retry.hidden = true;
   toolbar.append(
     scopeSlot,
@@ -856,6 +873,7 @@ function mountWorkspaceSurface(
     },
   });
   const boardCards = createBoardCards(doc, {
+    language: options.language,
     text: t,
     columnName,
     authorFormat: () => globals.authorFormat,
@@ -890,7 +908,12 @@ function mountWorkspaceSurface(
     review: options.review,
     openNote: options.openNote,
     copy: options.linkActions?.copy,
-    snapshot: reviewData,
+    selected: () => selected,
+    snapshot() {
+      window?.clearTimeout(searchTimer);
+      applySearch();
+      return reviewData();
+    },
     status: showStatus,
     destination: () =>
       catalog?.navigation?.find(
@@ -904,13 +927,43 @@ function mountWorkspaceSurface(
   count.setAttribute('aria-live', 'polite');
   const rowProbe = element('span', 'zb-row-probe');
   rowProbe.setAttribute('aria-hidden', 'true');
+  const triage =
+    host.triage &&
+    createTriageControls(doc, host.triage, {
+      host,
+      language: options.language,
+      snapshot() {
+        // Capture pending search input as well as all virtualized and folded results.
+        window?.clearTimeout(searchTimer);
+        applySearch();
+        const { sections } = reviewData();
+        return {
+          scope: activeView().scope,
+          rows: sections.length === 1 ? sections[0]!.rows : sections.flatMap(({ rows }) => rows),
+        };
+      },
+      mode: setTriageMode,
+      render: () => evaluate(true),
+      refresh: () => refresh(true),
+      picker: (kind) => commands.open(triage!.actions, kind),
+      focusItem(): boolean {
+        const card = readingRoot.querySelector<HTMLElement>('.zb-reading-card');
+        if (!card || readingRoot.hidden) return false;
+        card.focus({ preventScroll: true });
+        return true;
+      },
+      open: (row) => openRow(row, true),
+      status: showStatus,
+    });
   const commands = createCommands(doc, {
+    triage,
     language: options.language,
     popovers,
     views: () => preferences.views,
     viewName: displayViewName,
     scopes: () => catalog?.navigation ?? [],
     rows: () => {
+      if (triage?.active()) return result?.rows ?? [];
       const id = library?.activeID() ?? focusedReadingID;
       return (
         result?.rows.filter((row) => (selected.size ? selected.has(row.id) : row.id === id)) ?? []
@@ -925,6 +978,7 @@ function mountWorkspaceSurface(
         : applyGlobals({ ...globals, appearance }),
     exportView: review.open,
     move(rows, scope) {
+      if (triage?.active()) return triage.move(rows[0]!, scope);
       const current = catalog?.navigation?.find((entry) => entry.id === activeView().scope);
       const removeFrom =
         current?.kind === 'collection' && current.id !== scope.id ? current.id : undefined;
@@ -933,11 +987,13 @@ function mountWorkspaceSurface(
         rows.map((row) => row.id),
       );
     },
-    tag: (rows, tag) =>
+    tag(rows, tag) {
+      if (triage?.active()) return triage.tag(rows[0]!, tag);
       void runBulk(
         { kind: 'tag', tag, add: true },
         rows.map((row) => row.id),
-      ),
+      );
+    },
     pdf: (row) => openRow(row, true),
     cite(rows) {
       void host.lifecycle
@@ -951,6 +1007,7 @@ function mountWorkspaceSurface(
         );
     },
   });
+  if (triage) top.append(triage.trigger, triage.bar);
   top.append(commands.trigger);
   panel.append(
     toolbar,
@@ -961,6 +1018,7 @@ function mountWorkspaceSurface(
     tableWrap,
     boardRoot,
     readingRoot,
+    ...(triage ? [triage.complete, triage.actions, triage.feedback] : []),
     footer,
   );
   surface.append(top, panel, tagValues, rowProbe);
@@ -984,8 +1042,12 @@ function mountWorkspaceSurface(
     onChange: (shell) => options.global?.set('shell', shell),
     copyKeys: options.copyKeys,
     droppedFiles: options.droppedFiles,
-    scope: () => activeView().scope,
+    scope: () => (triage?.active() ? triage.source()! : activeView().scope),
     navigate(scope) {
+      if (triage?.active()) {
+        if (triage.saving()) return;
+        triage.toggle();
+      }
       if (scope !== activeView().scope) updateView({ scope });
     },
     bulk: runBulk,
@@ -1059,6 +1121,19 @@ function mountWorkspaceSurface(
   if (library) resizeObserver?.observe(panel);
   surface.addEventListener('pointerdown', dismissSearchOutside);
   if (narrowWindow) surface.addEventListener('focusin', dismissSearchOutside);
+
+  function setTriageMode(active: boolean): void {
+    popovers.close(false);
+    recycleEditor?.();
+    clearSelection();
+    surface.toggleAttribute('data-triage', active);
+    if (active) board.clear();
+    reading.clear();
+    library?.triage(active);
+    syncLayout();
+    if (loadedScope === (active ? 'all' : activeView().scope) && catalog) evaluate(true);
+    else refresh(true);
+  }
 
   function ownsSearch(target: Node | null): boolean {
     return searchToggle.contains(target) || searchField.contains(target);
@@ -1190,18 +1265,21 @@ function mountWorkspaceSurface(
       !focused ||
       !surface.contains(focused) ||
       popovers.isOpen() ||
+      (triage?.active() && (target.closest(TRIAGE_EXEMPT) || focused.closest(TRIAGE_EXEMPT))) ||
       (target !== search && target.closest(EDITABLE_KEYS)) ||
       (focused !== search && focused.closest(EDITABLE_KEYS))
     )
       return false;
     const key = event.key.toLowerCase();
     const shortcut = (event.ctrlKey || event.metaKey) && !event.shiftKey;
-    if (shortcut && key === 'f') {
+    if (shortcut && key === 'f' && !triage?.active()) {
       focusSearch();
       search.select();
       return true;
     }
     if (neoKeys?.dispatch(event)) return true;
+    if (triage?.active() && !event.ctrlKey && !event.metaKey && !event.shiftKey)
+      return triage.key(key);
     if (!shortcut || key !== 'k' || neoClaimed) return false;
     commands.open(focused as HTMLElement);
     return true;
@@ -1218,6 +1296,10 @@ function mountWorkspaceSurface(
     }
     if (tabs.contains(target) && moveViewTab(target, event.key)) return true;
     const boardLayout = isBoard();
+    if (boardLayout && target === boardRoot && event.key === 'Escape' && !event.repeat) {
+      viewActionsTrigger.focus({ preventScroll: true });
+      return true;
+    }
     if (boardLayout && board.key(event)) return true;
     const command = tableKeys.handle(event);
     if (!command) return false;
@@ -1236,6 +1318,7 @@ function mountWorkspaceSurface(
   }
 
   function escapeWorkspace(target: Element): boolean {
+    if (triage?.active()) return false;
     const inSearch = ownsSearch(target);
     if (!inSearch && target.closest(EDITABLE_KEYS)) return false;
     if (search.value) {
@@ -1255,7 +1338,7 @@ function mountWorkspaceSurface(
     }
     if (!inTable) return false;
     restoreGridFocus = false;
-    focused.blur();
+    viewActionsTrigger.focus({ preventScroll: true });
     return true;
   }
 
@@ -1287,11 +1370,11 @@ function mountWorkspaceSurface(
   }
 
   function isBoard(view = activeView()): boolean {
-    return view.layout === 'board';
+    return !triage?.active() && view.layout === 'board';
   }
 
   function isReading(view = activeView()): boolean {
-    return view.layout === 'digest' || view.layout === 'gallery';
+    return !!triage?.active() || view.layout === 'digest' || view.layout === 'gallery';
   }
 
   function currentBoard(): BoardSettings {
@@ -1307,10 +1390,24 @@ function mountWorkspaceSurface(
     updateView(layout === 'board' ? { layout, board: currentBoard() } : { layout });
   }
 
+  function focusLayoutItem(id: number): void {
+    if (isBoard()) board.focusItem(id);
+    else if (isReading()) {
+      if (!reading.focusItem(id)) readingRoot.focus({ preventScroll: true });
+    } else {
+      const index = layout.indexOf(`item:${id}`);
+      const column = activeCell?.column ?? tableBody?.columns[0];
+      if (index >= 0 && column) moveGrid(index, column);
+      else tableWrap.focus({ preventScroll: true });
+    }
+  }
+
   function syncLayout(): void {
     const enabled = isBoard();
     const view = activeView();
-    const layout = view.layout ?? 'table';
+    const layout = triage?.active() ? 'digest' : (view.layout ?? 'table');
+    barSetting.hidden = layout !== 'table' && layout !== 'digest';
+    readingBars.checked = !view.hideReadingProgress;
     surface.dataset.layout = layout;
     for (const [key, control] of Object.entries(layoutActions)) control.hidden = key === layout;
     abstracts.hidden = layout !== 'digest';
@@ -1419,6 +1516,7 @@ function mountWorkspaceSurface(
     const changedLayout = (previousView.layout ?? 'table') !== (view.layout ?? 'table');
     const changedReading =
       previousView.gallerySize !== view.gallerySize ||
+      previousView.hideReadingProgress !== view.hideReadingProgress ||
       previousView.hideAbstracts !== view.hideAbstracts;
     const changedPins = !same(previousView.quickFilters, view.quickFilters);
     const changedBoard = boardLayout && !same(previousView.board, view.board);
@@ -1437,6 +1535,21 @@ function mountWorkspaceSurface(
     const changedGrouping = !same(previousView.group, view.group);
     const changedDensity = previousView.density !== view.density;
     const changedWidths = !same(previousView.columnWidths, view.columnWidths);
+    // The previous layout owns real focus until its virtual rows are unmounted.
+    // Transfer via a stable control, never a removed cell or the outer Zotero window.
+    const focused = doc.activeElement;
+    const transfer =
+      !triage?.active() &&
+      (changedLayout || changedActive || changedScope) &&
+      (tableWrap.contains(focused) ||
+        boardRoot.contains(focused) ||
+        readingRoot.contains(focused) ||
+        (changedLayout && (focused === viewActionsTrigger || focused === commands.trigger)));
+    const item = transfer ? focused?.closest<HTMLElement>('[data-item-id]') : undefined;
+    const previousID = item
+      ? Number(item.dataset.itemId)
+      : (library?.activeID() ?? focusedReadingID);
+    if (transfer) viewActionsTrigger.focus({ preventScroll: true });
     if (changedActive || changedScope || changedGrouping) choosingGroupMember = undefined;
     if (
       changedActive ||
@@ -1521,6 +1634,13 @@ function mountWorkspaceSurface(
       evaluate(reset);
     } else if (boardLayout && (changedBoard || changedTagColors)) {
       renderBoard();
+    }
+    if (transfer && doc.activeElement === viewActionsTrigger) {
+      const id = previousID ?? result?.rows[0]?.id;
+      if (id !== undefined && result) focusLayoutItem(id);
+      else if (isBoard()) boardRoot.focus({ preventScroll: true });
+      else if (isReading()) readingRoot.focus({ preventScroll: true });
+      else tableWrap.focus({ preventScroll: true });
     }
   }
 
@@ -3208,7 +3328,7 @@ function mountWorkspaceSurface(
 
   function refresh(incremental = false): void {
     if (disposed) return;
-    const scope = activeView().scope;
+    const scope = triage?.active() ? 'all' : activeView().scope;
     refreshQueued = false;
     refreshing = true;
     const ticket = ++loadTicket;
@@ -3262,6 +3382,25 @@ function mountWorkspaceSurface(
       preferences.properties.find(
         (field) => field.type === 'rating' && view.columns.includes(`property:${field.key}`),
       ) ?? preferences.properties.find((field) => field.type === 'rating');
+    if (triage?.active()) {
+      const focus = doc.activeElement;
+      const following =
+        focus === triage.actions || readingRoot.contains(focus) || triage.complete.contains(focus);
+      const current = triage.sync(catalog);
+      groups = undefined;
+      result = catalog ? { rows: current ? [current] : [], invalid: [] } : undefined;
+      warning.hidden = true;
+      library?.update(catalog, result?.rows ?? [], preferences.properties);
+      renderReading(resetScroll);
+      if (
+        following &&
+        (focus === triage.actions ||
+          !focus?.isConnected ||
+          (triage.complete.hidden ? triage.complete.contains(focus) : readingRoot.contains(focus)))
+      )
+        triage.focus();
+      return;
+    }
     quick.refresh();
     result = catalog
       ? queryCatalog(catalog, view, preferences.properties, options.language, searchTerm)
@@ -3352,11 +3491,25 @@ function mountWorkspaceSurface(
     };
   }
 
+  function emptyMessage(): string {
+    if (searchTerm) return t('noSearchResults');
+    if (catalog?.rows.length) return t('noItems');
+    const scope = activeView().scope;
+    return t(
+      catalog?.navigation?.some((entry) => entry.id === scope && entry.kind === 'collection')
+        ? 'emptyCollection'
+        : 'emptyScope',
+    );
+  }
+
   function renderReading(resetScroll: boolean) {
     const rows = result?.rows ?? [];
     if (!rows.some((row) => row.id === focusedReadingID)) focusedReadingID = rows[0]?.id;
+    readingRoot.hidden = !!triage?.active() && !triage.complete.hidden;
     reading.render({
-      view: activeView(),
+      view: triage?.active()
+        ? { ...activeView(), layout: 'digest', hideAbstracts: false }
+        : activeView(),
       rows,
       groups,
       folded: foldedGroups,
@@ -3364,6 +3517,7 @@ function mountWorkspaceSurface(
       columns: visibleColumns(),
       resetScroll,
       loading: !result && retry.hidden,
+      emptyMessage: rows.length ? undefined : emptyMessage(),
       revision: cardRevision,
     });
     syncSelection();
@@ -3386,7 +3540,8 @@ function mountWorkspaceSurface(
       viewID: activeView().id,
       property,
       rating,
-      lanes: property && result ? boardLanes(result.rows, property, settings) : [],
+      lanes: property && result?.rows.length ? boardLanes(result.rows, property, settings) : [],
+      emptyMessage: result?.rows.length ? undefined : emptyMessage(),
       loading: !result && retry.hidden,
       cardRevision,
     });
@@ -3571,7 +3726,7 @@ function mountWorkspaceSurface(
       tableWrap.replaceChildren(table);
       updateFrozenColumns();
       if (!items.length) {
-        const empty = element('div', 'zb-empty', t('noItems'));
+        const empty = element('div', 'zb-empty', emptyMessage());
         empty.setAttribute('role', 'status');
         tableWrap.append(empty);
       }
@@ -3683,10 +3838,16 @@ function mountWorkspaceSurface(
     });
   }
 
-  function viewportHeight(): number {
+  // Overlay scrollbars cover the client area. Keep the final row reachable
+  // by reserving the same space in the trailing spacer and the reveal math.
+  function tableEndInset(): number {
+    return tableWrap.scrollWidth > tableWrap.clientWidth ? measuredEm : 0;
+  }
+
+  function viewportHeight(inset = tableEndInset()): number {
     const headerHeight =
       tableBody?.body.previousElementSibling?.getBoundingClientRect().height ?? 0;
-    return Math.max(1, (tableWrap.clientHeight || FALLBACK_VIEWPORT_HEIGHT) - headerHeight);
+    return Math.max(1, (tableWrap.clientHeight || FALLBACK_VIEWPORT_HEIGHT) - headerHeight - inset);
   }
 
   function scheduleWindow(): void {
@@ -3709,7 +3870,8 @@ function mountWorkspaceSurface(
   function renderWindow(wantedTop?: number): void {
     if (disposed || tableWrap.hidden || !tableBody) return;
     const { body, leading, trailing, columns } = tableBody;
-    const height = viewportHeight();
+    const inset = tableEndInset();
+    const height = viewportHeight(inset);
     const initial = Math.min(
       wantedTop ?? tableWrap.scrollTop,
       Math.max(0, layout.totalHeight - height),
@@ -3779,7 +3941,7 @@ function mountWorkspaceSurface(
       next = row;
     }
     setGap(leading, range.top);
-    setGap(trailing, range.bottom);
+    setGap(trailing, range.bottom + inset);
     let measured = false;
     if (tableWrap.clientHeight && range.start < range.end) {
       if (activeView().density === 'wrap') {
@@ -3794,12 +3956,11 @@ function mountWorkspaceSurface(
     let scroll = top;
     if (measured) {
       setGap(leading, layout.offset(range.start));
-      setGap(trailing, layout.totalHeight - layout.offset(range.end));
+      setGap(trailing, layout.totalHeight - layout.offset(range.end) + inset);
       scroll = topForAnchor();
       const corrected = layout.window(scroll, height, OVERSCAN);
       if (corrected.start !== range.start || corrected.end !== range.end) scheduleWindow();
     }
-    // Do not interrupt a native smooth scroll just to write back the same offset.
     if (
       (wantedTop !== undefined || baseChanged || measured) &&
       Math.abs(tableWrap.scrollTop - scroll) > 0.5
@@ -3943,7 +4104,7 @@ function mountWorkspaceSurface(
       cell.focus({ preventScroll: true });
   }
 
-  function moveGrid(index: number, column: Column, allowSmooth: boolean): void {
+  function moveGrid(index: number, column: Column): void {
     const entry = entries[index];
     if (!entry) return;
     activeCell = { key: entry.key, column };
@@ -3960,20 +4121,9 @@ function mountWorkspaceSurface(
         : end > visibleTop + height
           ? end - height
           : visibleTop;
-    // Nearby steps scroll smoothly; far jumps make the destination available immediately.
-    if (
-      allowSmooth &&
-      tableWrap.clientHeight &&
-      Math.abs(top - visibleTop) > 0.5 &&
-      Math.abs(top - visibleTop) < height / 2 &&
-      window?.matchMedia?.('(prefers-reduced-motion: reduce)').matches !== true
-    ) {
-      tableWrap.scrollTo({ top, behavior: 'smooth' });
-      paintActiveCell();
-      scheduleWindow();
-    } else {
-      renderWindow(top);
-    }
+    // A new keystroke must never race a previous smooth-scroll animation.
+    if (Math.abs(top - visibleTop) > 0.5 || !mounted.has(entry.key)) renderWindow(top);
+    else paintActiveCell();
   }
 
   function runGridCommand(command: Exclude<TableCommand, 'escape'>): boolean {
@@ -4015,7 +4165,7 @@ function mountWorkspaceSurface(
         } else if (library && (column === 'notesCount' || column === 'attachmentsCount')) {
           library.inspect(entry.row.id, column === 'notesCount' ? 'notes' : 'attachments');
         } else {
-          if (!activeNode()) moveGrid(index, column, false);
+          if (!activeNode()) moveGrid(index, column);
           const cell = activeNode();
           const star =
             cell?.querySelector<HTMLElement>('[data-rating][aria-pressed="true"]') ??
@@ -4029,7 +4179,7 @@ function mountWorkspaceSurface(
         return true;
     }
     destination = Math.max(0, Math.min(entries.length - 1, destination));
-    moveGrid(destination, column, true);
+    moveGrid(destination, column);
     return true;
   }
 
@@ -4661,7 +4811,7 @@ function mountWorkspaceSurface(
   const unsubscribe = host.subscribe((kind) => {
     if (disposed) return;
     if (kind === 'settings') syncSettings();
-    else queueRefresh();
+    else if (!triage?.saving()) queueRefresh();
   });
   if (restored?.focus === 'search') focusSearch();
   else if (restored?.focus === 'grid') tableWrap.focus({ preventScroll: true });
@@ -4691,6 +4841,7 @@ function mountWorkspaceSurface(
     unsubscribe();
     neoKeys?.dispose();
     disposeSync?.();
+    triage?.dispose();
     library?.dispose();
     board.dispose();
     reading.dispose();
@@ -4717,7 +4868,7 @@ function mountWorkspaceSurface(
     return {
       viewID: activeView().id,
       scope: activeView().scope,
-      catalog,
+      catalog: triage?.active() ? undefined : catalog,
       search: search.value,
       selected,
       selectedID: library?.activeID(),

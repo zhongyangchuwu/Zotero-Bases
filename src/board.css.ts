@@ -14,13 +14,14 @@ export const boardCSS = String.raw`
   display: grid;
   place-content: center;
   justify-items: center;
+  align-self: center;
   flex: 1;
-  gap: 0.6em;
-  padding: 1em;
+  gap: 0.55em;
+  padding: 1.25em;
   color: var(--zb-muted);
   text-align: center;
 }
-.zb-workspace .zb-board-message-text { margin: 0; }
+.zb-workspace .zb-board-message-text { max-inline-size: 40ch; margin: 0; text-wrap: pretty; }
 .zb-workspace .zb-board-lane {
   --zb-lane-tone: var(--zb-choice-tone, var(--zb-muted));
   display: flex;
@@ -29,7 +30,7 @@ export const boardCSS = String.raw`
   min-width: 0;
   max-width: calc(100% - 0.5em);
   max-block-size: 100%;
-  border-radius: 0.55em;
+  border-radius: var(--zb-badge-radius);
   background: light-dark(
     color-mix(in srgb, var(--zb-lane-tone) 6%, transparent),
     color-mix(in srgb, var(--zb-lane-tone) 10%, transparent)
@@ -76,7 +77,7 @@ export const boardCSS = String.raw`
   gap: 0.35em;
   min-width: 0;
   padding: 0.03em 0.4em;
-  border-radius: 4px;
+  border-radius: var(--zb-badge-radius);
   background: color-mix(in srgb, var(--zb-lane-tone) 14%, transparent);
 }
 .zb-workspace [data-collapsed] .zb-board-lane-chip {
@@ -131,6 +132,8 @@ export const boardCSS = String.raw`
   min-height: 0;
   overflow: auto;
   overscroll-behavior-block: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
   padding: 0.3em 0.45em 0.5em;
 }
 .zb-workspace .zb-board-cards { display: grid; gap: 0.4em; }
@@ -153,7 +156,7 @@ export const boardCSS = String.raw`
   margin: 0;
   padding: 0.2em 0.3em;
   border: 1px dashed color-mix(in srgb, var(--zb-lane-tone) 37%, transparent);
-  border-radius: 4px;
+  border-radius: var(--zb-badge-radius);
   color: var(--zb-muted);
   font-size: 0.88em;
   text-align: center;

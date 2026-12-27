@@ -91,9 +91,9 @@ describe('board cards', () => {
     expect(title.textContent).toBe(row.title);
     expect(title.title).toBe(row.title);
     expect(root.querySelector('dl, dt, dd')).toBeNull();
-    expect(get(root, '.zb-board-card-byline').textContent).toBe('Ada Lovelace et al. · 2024');
+    expect(get(root, '.zb-board-card-byline').textContent).toBe('Ada Lovelace et al. (+2) · 2024');
     expect(value(root, 'year').textContent).toBe('2024');
-    expect(value(root, 'creators').textContent).toBe('Ada Lovelace et al.');
+    expect(value(root, 'creators').textContent).toBe('Ada Lovelace et al. (+2)');
     expect(value(root, 'creators').title).toBe(row.creators);
     expect(value(root, 'type').textContent).toBe('Journal Article');
     const icon = get(value(root, 'type'), '.zb-native-icon');
@@ -104,6 +104,19 @@ describe('board cards', () => {
     expect(icon.style.getPropertyValue('--zb-icon-dark')).toContain(
       'chrome://zotero/skin/item-type/16/dark/journal-article.svg',
     );
+  });
+
+  it('summarizes many board authors while retaining the original tooltip', () => {
+    const { root, render } = fixture();
+    const creators = [
+      'Mira Rivera',
+      ...Array.from({ length: 26 }, (_, i) => `Coauthor ${i + 1}`),
+      'Adrian Ito',
+    ].join('; ');
+    render(root, { ...row, creators }, ['creators', 'year'], []);
+    const byline = value(root, 'creators');
+    expect(byline.textContent).toBe('Mira Rivera et al. (+27)');
+    expect(byline.title).toBe(creators);
   });
 
   it('uses the author preference and only separates two enabled, nonempty byline values', () => {
@@ -245,7 +258,7 @@ describe('board cards', () => {
     expect(region.querySelector('[data-column="property:Missing"]')).toBeNull();
   });
 
-  it('shows icon-only PDF only when enabled and available, with a separate Locate overlay', () => {
+  it('shows icon-only PDF when available and a separate action to open the item', () => {
     const { root, render, open } = fixture();
     render(root, row, ['year'], []);
     expect(root.querySelector('.zb-board-card-pdf, footer')).toBeNull();

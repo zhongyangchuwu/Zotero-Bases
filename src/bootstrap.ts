@@ -22,7 +22,7 @@ import {
 } from './neo-workspace';
 import { createNoteLifetime } from './note-lifetime';
 import { createPageCache, removePageCache } from './page-cache';
-import { createReviewHost } from './review-native';
+import { createReviewHost, type ReviewZotero } from './review-native';
 import { mountPreferences } from './preferences';
 import { createSyncController, type SyncPort } from './sync';
 import {
@@ -96,7 +96,7 @@ interface Session {
   popup?: Popup;
 }
 
-declare const Zotero: ZoteroData &
+declare const Zotero: ReviewZotero &
   NativeSyncZotero &
   NeoSource &
   BasesAPIHost & {
@@ -299,6 +299,26 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       session.tabs.select(session.tab.id);
     }
   };
+  // Zotero selects the destination before detaching the previous reader.
+  // Restore keyboard triage only if focus was left in that hidden tab or lost.
+  function tabSelectionChanged(event: Event) {
+    if (!(event as CustomEvent<{ selected: boolean }>).detail.selected) return;
+    const surface = root.querySelector<HTMLElement>(':scope > .zb-workspace[data-triage]');
+    if (!surface) return;
+    const { activeElement, documentElement, body } = owner.document;
+    const focusedTab = activeElement?.closest('tab-content');
+    if (
+      !activeElement ||
+      activeElement === documentElement ||
+      activeElement === body ||
+      (focusedTab && focusedTab !== parent)
+    )
+      (
+        surface.querySelector<HTMLElement>(
+          '.zb-triage-complete:not([hidden]) [data-triage="back"], .zb-reading:not([hidden]) .zb-reading-card',
+        ) ?? surface
+      ).focus({ preventScroll: true });
+  }
   const updateTypography = () => {
     const { fontFamily, fontSize } = owner.getComputedStyle(owner.document.documentElement);
     // Resolve the font scale against the main window's rem, even in the pop-out.
@@ -340,16 +360,24 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       },
       linkActions: {
         open: (url) => guarded(() => Zotero.launchURL(url)),
-        copy: (text) =>
-          guarded(() => {
+        copy(text) {
+          try {
             const { classes: Cc, interfaces: Ci } = Components;
             Cc['@mozilla.org/widget/clipboardhelper;1']
               .getService(Ci.nsIClipboardHelper)
               .copyString(text);
-          }),
+            return true;
+          } catch (error) {
+            Zotero.logError(error);
+            return false;
+          }
+        },
       },
     });
-    if (popOut) root.addEventListener('dragover', keepDropTarget, true);
+    if (popOut) {
+      root.addEventListener('dragover', keepDropTarget, true);
+      parent.addEventListener('tab-selection-change', tabSelectionChanged);
+    }
     media.addEventListener('change', update);
     return {
       focus: () => {
@@ -359,7 +387,10 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
       },
       dispose: () => {
         media.removeEventListener('change', update);
-        if (popOut) root.removeEventListener('dragover', keepDropTarget, true);
+        if (popOut) {
+          root.removeEventListener('dragover', keepDropTarget, true);
+          parent.removeEventListener('tab-selection-change', tabSelectionChanged);
+        }
         root.removeEventListener('UIPropertiesChanged', updateTypography);
         // Zotero restores popup focus from this slot, even after a tab closes.
         // Release only our control, before unmount detaches it from the root.

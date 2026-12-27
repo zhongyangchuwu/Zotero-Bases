@@ -26,6 +26,7 @@ import {
 } from './library-index';
 import type { AttachmentRead, LibraryRow, LibraryTopology, MainAttachment } from './library-index';
 import { isBasesSyncCarrier } from './sync-marker';
+import { createTriageStore } from './triage';
 
 export type { Prefs } from './config';
 
@@ -78,6 +79,8 @@ export interface NativeItem {
   setCollections(ids: readonly number[]): void;
   getNotes(includeTrashed: boolean): readonly number[];
   getAttachments(includeTrashed?: boolean): readonly number[];
+  getAnnotations(includeTrashed: false, asIDs: true): readonly number[];
+  getAttachmentLastPageIndex(): number | string | null;
   getItemLastRead(): number | null;
   getBestAttachment(): Promise<NativeItem | false>;
   saveTx(options?: { readonly skipDateModifiedUpdate: boolean }): Promise<unknown>;
@@ -97,6 +100,14 @@ export interface ZoteroData {
     readonly userLibraryID: number;
     getAll(): readonly NativeLibrary[];
     get(id: number): NativeLibrary | false;
+  };
+  readonly Groups: { getLibraryIDFromGroupID(id: number): number | false };
+  readonly DB: {
+    readonly MAX_BOUND_PARAMETERS: number;
+    queryAsync(
+      sql: string,
+      params: readonly number[],
+    ): Promise<readonly { itemID: number; totalPages: number | null }[]>;
   };
   readonly Items: {
     getAll(libraryID: number, onlyTopLevel: true, includeDeleted: false): Promise<NativeItem[]>;
@@ -330,6 +341,43 @@ function readLastRead(item: NativeItem): string {
   return Number.isFinite(date.getTime()) ? date.toISOString() : '';
 }
 
+function pdfPageIndex(item: NativeItem): number | null {
+  const index = item.getAttachmentLastPageIndex();
+  return typeof index === 'number' &&
+    index >= 0 &&
+    index < Number.MAX_SAFE_INTEGER &&
+    Number.isInteger(index)
+    ? index
+    : null;
+}
+
+async function readPDFPageTotals(
+  db: ZoteroData['DB'],
+  pdfIDs: Iterable<number>,
+): Promise<ReadonlyMap<number, number>> {
+  // Fulltext.getPages() queries one attachment at a time. Read the same stats
+  // in bounded batches; indexing may not have supplied a total yet.
+  const totals = new Map<number, number>();
+  const batch: number[] = [];
+  async function readBatch() {
+    const params = Array.from({ length: batch.length }, () => '?').join(',');
+    for (const { itemID, totalPages } of await db.queryAsync(
+      `SELECT itemID, totalPages FROM fulltextItems WHERE itemID IN (${params})`,
+      batch,
+    )) {
+      if (totalPages && totalPages > 0 && Number.isSafeInteger(totalPages))
+        totals.set(itemID, totalPages);
+    }
+    batch.length = 0;
+  }
+  for (const id of pdfIDs) {
+    batch.push(id);
+    if (batch.length === db.MAX_BOUND_PARAMETERS) await readBatch();
+  }
+  if (batch.length) await readBatch();
+  return totals;
+}
+
 export function createPropertyValidation(zotero: {
   readonly ItemFields: Pick<ZoteroData['ItemFields'], 'getAll'>;
   readonly Utilities: ZoteroData['Utilities'];
@@ -548,7 +596,9 @@ export function createWorkspaceHost(
     if (notes.length) await zotero.Items.loadDataTypes(notes, ['relations']);
     const attachmentIDs: number[] = [];
     const activeAttachments = new Map<number, readonly number[]>();
+    const pdfIDs: number[] = [];
     for (const item of items) {
+      if (item.isPDFAttachment()) pdfIDs.push(item.id);
       if (!ordinaryShape(item, true) || isBasesSyncCarrier(item.getField('extra'))) continue;
       const ids = item.getAttachments(false);
       if (!ids.length) continue;
@@ -556,7 +606,8 @@ export function createWorkspaceHost(
       for (const id of ids) attachmentIDs.push(id);
     }
     const filesByParent = new Map<number, MainAttachment[]>();
-    const readsByParent = new Map<number, AttachmentRead[]>();
+    const readsByParent = new Map<number, NativeItem[]>();
+    const childPDFs: NativeItem[] = [];
     if (attachmentIDs.length) {
       // getItemLastRead() resolves attachment IDs synchronously from Zotero's cache.
       for (const attachment of await zotero.Items.getAsync(attachmentIDs)) {
@@ -564,9 +615,13 @@ export function createWorkspaceHost(
         if (attachment.deleted || !parent) continue;
         let reads = readsByParent.get(parent);
         if (!reads) readsByParent.set(parent, (reads = []));
-        reads.push({ item: attachment, lastRead: attachment.attachmentLastRead });
+        reads.push(attachment);
         const kind = attachmentKind(attachment);
         if (!kind) continue;
+        if (kind === 'pdf') {
+          pdfIDs.push(attachment.id);
+          childPDFs.push(attachment);
+        }
         const files = filesByParent.get(parent);
         if (!files) {
           filesByParent.set(parent, [{ item: attachment, kind }]);
@@ -584,6 +639,10 @@ export function createWorkspaceHost(
       if (files.length > 1) for (const { item } of files) urlCandidates.push(item);
     }
     if (urlCandidates.length) await zotero.Items.loadDataTypes(urlCandidates, ['itemData']);
+    const [pageTotals] = await Promise.all([
+      readPDFPageTotals(zotero.DB, pdfIDs),
+      childPDFs.length ? zotero.Items.loadDataTypes(childPDFs, ['childItems']) : undefined,
+    ]);
 
     const rows: LibraryRow[] = [];
     for (const item of items) {
@@ -614,9 +673,32 @@ export function createWorkspaceHost(
           ? mainAttachment(files, bibliography.url ?? '')
           : null;
       const canEdit = writable(item);
-      const reads = self
-        ? [{ item, lastRead: item.attachmentLastRead }]
-        : (readsByParent.get(item.id) ?? []);
+      const pdf = selected?.kind === 'pdf' ? selected.item : undefined;
+      const reads: AttachmentRead[] = [];
+      let annotationsCount = 0;
+      let readingPage: number | undefined;
+      for (const attachment of self ? [item] : (readsByParent.get(item.id) ?? [])) {
+        const pageIndex = attachment === pdf ? pdfPageIndex(attachment) : undefined;
+        if (pageIndex != null) readingPage = pageIndex + 1;
+        const annotations =
+          !attachment.deleted && attachment.isPDFAttachment()
+            ? attachment.getAnnotations(false, true)
+            : undefined;
+        annotationsCount += annotations?.length ?? 0;
+        reads.push({
+          item: attachment,
+          lastRead: attachment.attachmentLastRead,
+          pageIndex,
+          annotations,
+        });
+      }
+      const readingPages = pdf ? pageTotals.get(pdf.id) : undefined;
+      let readingProgress = '';
+      if (pdf) {
+        if (readingPage === undefined) readingProgress = '0';
+        else if (readingPages !== undefined)
+          readingProgress = String(Math.min(100, (readingPage / readingPages) * 100));
+      }
       let noteSources: Set<number> | undefined;
       if (item.isNote() && !item.deleted && !item.parentID) {
         for (const key of item.relatedItems) {
@@ -655,12 +737,16 @@ export function createWorkspaceHost(
           itemType: fields.itemType,
           tags: item.getTags().map(({ tag }) => tag),
           nativeTagColors: colors,
-          pdf: selected?.kind === 'pdf',
-          pdfID: selected?.kind === 'pdf' ? selected.item.id : undefined,
+          pdf: !!pdf,
+          pdfID: pdf?.id,
           ...(selected && { attachment: selected.kind }),
           added: item.dateAdded,
           dateModified: item.dateModified,
           lastRead: regular || self ? readLastRead(item) : '',
+          readingProgress,
+          readingPage,
+          readingPages,
+          annotationsCount: String(annotationsCount),
           notesCount: String(regular ? item.getNotes(false).length : 0),
           attachmentsCount: String(activeAttachments.get(item.id)?.length ?? 0),
           extra,
@@ -705,17 +791,25 @@ export function createWorkspaceHost(
     let topology: LibraryTopology | undefined;
     if (changes.topology) topology = readTopology(Array.from(cache.available.values()));
     if (ids.size) {
-      const fetched = await zotero.Items.getAsync(Array.from(ids));
-      const parentIDs = new Set<number>();
-      for (const id of ids) {
-        const oldParent = cache.index.childParents.get(id);
-        if (oldParent && !ids.has(oldParent)) parentIDs.add(oldParent);
+      const fetched: NativeItem[] = [];
+      let batch = Array.from(ids);
+      // An annotation invalidates its PDF and the bibliographic row above it.
+      // Keep the old path too, including after a permanent delete or reparent.
+      while (batch.length) {
+        const items = await zotero.Items.getAsync(batch);
+        const parents: number[] = [];
+        const addParent = (id: NativeItem['parentID'] | undefined) => {
+          if (!id || ids.has(id)) return;
+          ids.add(id);
+          parents.push(id);
+        };
+        for (const id of batch) addParent(cache.index.childParents.get(id));
+        for (const item of items) {
+          fetched.push(item);
+          addParent(item.parentID);
+        }
+        batch = parents;
       }
-      for (const { parentID } of fetched) {
-        if (parentID && !ids.has(parentID)) parentIDs.add(parentID);
-      }
-      for (const id of parentIDs) ids.add(id);
-      if (parentIDs.size) fetched.push(...(await zotero.Items.getAsync(Array.from(parentIDs))));
       cache.index.replace(ids, await projectRows(fetched, cache), topology);
     } else if (topology) {
       cache.index.replace(NO_IDS, [], topology);
@@ -850,8 +944,13 @@ export function createWorkspaceHost(
           if (id === undefined) continue;
           if (type === 'file' && cached) {
             const read = cached.index.reads.get(id);
-            // Native page changes do not change last-read on every page turn.
-            if (!read || read.lastRead === read.item.attachmentLastRead) continue;
+            if (
+              !read ||
+              (read.lastRead === read.item.attachmentLastRead &&
+                (read.pageIndex === undefined ||
+                  (read.item.isPDFAttachment() && read.pageIndex === pdfPageIndex(read.item))))
+            )
+              continue;
           }
           pending.items.add(id);
           affected = true;
@@ -883,22 +982,17 @@ export function createWorkspaceHost(
             affected = true;
             continue;
           }
-          const readKey = /^(\d+)\/lastRead_g(\d+)_(.+)$/u.exec(raw);
+          const readKey = /^(\d+)\/(lastRead|lastPageIndex)_(?:u|g(\d+))_(.+)$/u.exec(raw);
           if (!readKey || Number(readKey[1]) !== zotero.Libraries.userLibraryID) continue;
-          if (!cached) {
-            pending.full = true;
-            affected = true;
-            continue;
-          }
-          for (const { item } of cached.index.reads.values()) {
-            if (item.key !== readKey[3]) continue;
-            const library = cached.available.get(item.libraryID);
-            if (library?.libraryType === 'group' && library.libraryTypeID === Number(readKey[2])) {
-              pending.items.add(item.id);
-              affected = true;
-              break;
-            }
-          }
+          const [, , setting, groupID, key] = readKey;
+          if (!groupID && setting === 'lastRead') continue;
+          const libraryID = groupID
+            ? zotero.Groups.getLibraryIDFromGroupID(Number(groupID))
+            : zotero.Libraries.userLibraryID;
+          const id = libraryID && zotero.Items.getIDFromLibraryAndKey(libraryID, key!);
+          if (!id) continue;
+          pending.items.add(id);
+          affected = true;
         }
         return affected;
       }
@@ -919,6 +1013,7 @@ export function createWorkspaceHost(
     }),
     neo: createNeoBridge(zotero, owner as Window & LibraryOwner),
     lifecycle: createLifecycleHost({ zotero, owner, enqueue, requireItem, writable }),
+    triage: createTriageStore(prefs),
     manageCollection,
     settings: config.settings,
     initialScope,

@@ -15,6 +15,12 @@ interface Command {
 interface Actions {
   language: Language;
   popovers: Popover;
+  triage?: {
+    active(): boolean;
+    label(): string;
+    source(): string | undefined;
+    toggle(): void;
+  };
   views(): readonly View[];
   viewName(view: View): string;
   scopes(): readonly LibraryScope[];
@@ -86,8 +92,12 @@ export function createCommands(doc: Document, actions: Actions) {
   trigger.dataset.action = 'commands';
   trigger.addEventListener('click', () => open());
 
-  function open(previous?: HTMLElement) {
+  function open(previous?: HTMLElement, picker?: 'move' | 'tag') {
     const pane = el('div', 'zb-pane zb-commands');
+    const { triage } = actions;
+    const triaging = triage?.active();
+    const source = triaging ? triage?.source() : undefined;
+    if (picker) pane.classList.add('zb-triage-picker');
     pane.setAttribute('aria-label', title);
     const field = el('input', 'zb-command-input');
     field.type = 'text';
@@ -133,6 +143,14 @@ export function createCommands(doc: Document, actions: Actions) {
       field.focus();
       search();
     }
+    if (triage)
+      commands.push({
+        kind: zh ? '分诊' : 'Triage',
+        label: triage.label(),
+        alias: 'triage queue 分诊',
+        value: 'triage',
+        run: () => run(triage.toggle),
+      });
     if (target)
       commands.push({
         kind: item,
@@ -145,11 +163,12 @@ export function createCommands(doc: Document, actions: Actions) {
       const destinations = scopes.filter(
         (scope) =>
           scope.kind === 'collection' &&
+          scope.id !== source &&
           scope.writable &&
           writable.some((row) => row.libraryID === scope.libraryID),
       );
       const move = zh ? '移入集合' : 'Move to collection';
-      if (destinations.length)
+      if (destinations.length || picker === 'move')
         commands.push({
           kind: item,
           label: move,
@@ -160,6 +179,7 @@ export function createCommands(doc: Document, actions: Actions) {
               destinations.map((scope) => ({
                 kind: move,
                 label: scope.label,
+                alias: scope.name,
                 value: scope.id,
                 run: () => run(() => actions.move(rows, scope)),
               })),
@@ -183,27 +203,29 @@ export function createCommands(doc: Document, actions: Actions) {
         value: 'cite',
         run: () => run(() => actions.cite(usable)),
       });
-    commands.push({
-      kind: zh ? '综述' : 'Review',
-      label: zh ? '导出视图' : 'Export view',
-      alias: 'export markdown latex csv note',
-      value: 'export',
-      run: () => run(actions.exportView),
-    });
-    for (const [layout, en, cn] of [
-      ['table', 'Table', '表格'],
-      ['board', 'Board', '看板'],
-      ['digest', 'Digest', '摘要流'],
-      ['gallery', 'Gallery', '画廊'],
-    ] as const) {
+    if (!triaging)
       commands.push({
-        kind: zh ? '布局' : 'Layout',
-        label: zh ? cn : en,
-        alias: layout === 'digest' ? 'digest feed' : en,
-        value: layout,
-        run: () => run(() => actions.layout(layout)),
+        kind: zh ? '综述' : 'Review',
+        label: zh ? '导出视图' : 'Export view',
+        alias: 'export matrix markdown latex booktabs typst csv note 矩阵',
+        value: 'export',
+        run: () => run(actions.exportView),
       });
-    }
+    if (!triaging)
+      for (const [layout, en, cn] of [
+        ['table', 'Table', '表格'],
+        ['board', 'Board', '看板'],
+        ['digest', 'Digest', '摘要流'],
+        ['gallery', 'Gallery', '画廊'],
+      ] as const) {
+        commands.push({
+          kind: zh ? '布局' : 'Layout',
+          label: zh ? cn : en,
+          alias: layout === 'digest' ? 'digest feed' : en,
+          value: layout,
+          run: () => run(() => actions.layout(layout)),
+        });
+      }
     for (const theme of ['classic', 'terminal', 'modern'] as const) {
       commands.push({
         kind: zh ? '主题' : 'Theme',
@@ -212,20 +234,22 @@ export function createCommands(doc: Document, actions: Actions) {
         run: () => run(() => actions.theme(theme)),
       });
     }
-    for (const view of actions.views())
-      commands.push({
-        kind: zh ? '视图' : 'View',
-        label: actions.viewName(view),
-        value: view.id,
-        run: () => run(() => actions.select(view.id)),
-      });
-    for (const scope of scopes)
-      commands.push({
-        kind: zh ? '跳转' : 'Go to',
-        label: scope.label,
-        value: scope.id,
-        run: () => run(() => actions.navigate(scope.id)),
-      });
+    if (!triaging)
+      for (const view of actions.views())
+        commands.push({
+          kind: zh ? '视图' : 'View',
+          label: actions.viewName(view),
+          value: view.id,
+          run: () => run(() => actions.select(view.id)),
+        });
+    if (!triaging)
+      for (const scope of scopes)
+        commands.push({
+          kind: zh ? '跳转' : 'Go to',
+          label: scope.label,
+          value: scope.id,
+          run: () => run(() => actions.navigate(scope.id)),
+        });
 
     function choose(position: number) {
       if (!matches.length) return;
@@ -317,7 +341,8 @@ export function createCommands(doc: Document, actions: Actions) {
     });
     list.id = `${pane.id}-list`;
     field.setAttribute('aria-controls', list.id);
-    search();
+    if (picker) commands.find((command) => command.value === picker)?.run();
+    else search();
   }
   return {
     trigger,

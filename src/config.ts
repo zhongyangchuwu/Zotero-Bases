@@ -252,6 +252,8 @@ function view(value: unknown, strict = false): View | undefined {
       ? value.gallerySize
       : undefined;
   const hideAbstracts = typeof value.hideAbstracts === 'boolean' ? value.hideAbstracts : undefined;
+  const hideReadingProgress =
+    typeof value.hideReadingProgress === 'boolean' ? value.hideReadingProgress : undefined;
   const board = boardSettings(value.board);
   const frozenCount =
     typeof value.frozenCount === 'number' &&
@@ -273,6 +275,7 @@ function view(value: unknown, strict = false): View | undefined {
         (!Array.isArray(value.quickFilters) || !value.quickFilters.every(validFilter))) ||
       (value.gallerySize !== undefined && !gallerySize) ||
       (value.hideAbstracts !== undefined && hideAbstracts === undefined) ||
+      (value.hideReadingProgress !== undefined && hideReadingProgress === undefined) ||
       (value.group !== undefined && !validGrouping(value.group)) ||
       (value.density !== undefined && !density) ||
       (value.columnWidths !== undefined && !widths) ||
@@ -296,6 +299,7 @@ function view(value: unknown, strict = false): View | undefined {
     ...(quickFilters ? { quickFilters } : {}),
     ...(gallerySize ? { gallerySize } : {}),
     ...(hideAbstracts !== undefined ? { hideAbstracts } : {}),
+    ...(hideReadingProgress !== undefined ? { hideReadingProgress } : {}),
     ...(group ? { group } : {}),
     ...(density ? { density } : {}),
     ...(widths ? { columnWidths: widths } : {}),

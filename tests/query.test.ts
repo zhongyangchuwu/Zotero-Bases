@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Catalog, Column, Filter, Property, Row, View } from '../src/contracts';
 import { groupRows } from '../src/grouping';
 import { cellValue, dateDay, filterOperators, queryCatalog } from '../src/query';
+import { summarize } from '../src/reading-metrics';
 
 const properties: readonly Property[] = [
   { key: 'Memo', type: 'text' },
@@ -870,6 +871,44 @@ describe('catalog sorting', () => {
     expect(ascending.rows.map(({ id }) => id)).toEqual([3, 5, 6, 9, 10, 8, 4, 2, 1, 7]);
     expect(descending.rows.map(({ id }) => id)).toEqual([2, 4, 8, 10, 9, 6, 5, 3, 1, 7]);
   });
+
+  it('sorts native reading percentages at full precision with unknown values last', () => {
+    const items: Catalog = {
+      rows: [
+        row(1, { pdf: true, readingPage: 1, readingProgress: '' }),
+        row(2, { pdf: true, readingPage: 11, readingPages: 250, readingProgress: '4.4' }),
+        row(3, { pdf: true, readingPage: 103, readingPages: 2500, readingProgress: '4.12' }),
+        row(4, { pdf: true, readingProgress: '0' }),
+        row(5, { pdf: true, readingPage: 14, readingPages: 14, readingProgress: '100' }),
+        row(6),
+      ],
+      tags: new Set(),
+    };
+    const asc = queryCatalog(items, view([], 'readingProgress'), properties, 'en');
+    const desc = queryCatalog(items, view([], 'readingProgress', 'desc'), properties, 'en');
+    expect(asc.rows.map(({ id }) => id)).toEqual([4, 3, 2, 5, 1, 6]);
+    expect(desc.rows.map(({ id }) => id)).toEqual([5, 2, 3, 4, 1, 6]);
+  });
+});
+
+it('aggregates raw progress including unread zeroes but excluding unknown percentages', () => {
+  const rows = [
+    row(1, { pdf: true, readingPage: 84, readingPages: 250, readingProgress: '33.6' }),
+    row(2, { pdf: true, readingPage: 333, readingPages: 500, readingProgress: '66.6' }),
+    row(3, { pdf: true, readingProgress: '0' }),
+    row(4, { pdf: true, readingPage: 8, readingProgress: '' }),
+    row(5),
+  ];
+  const column = 'readingProgress';
+  expect(summarize(rows, properties, 'en', { column, operation: 'mean' })).toMatch(
+    /^PDF 80% · .+ Avg 33%$/,
+  );
+  expect(summarize(rows, properties, 'zh-CN', { column, operation: 'sum' })).toMatch(
+    /^PDF 80% · .+ 总和 100%$/,
+  );
+  expect(summarize(rows.slice(3), properties, 'en', { column, operation: 'mean' })).toMatch(
+    /^PDF 50% · .+ Avg —$/,
+  );
 });
 
 describe('nested filter logic', () => {

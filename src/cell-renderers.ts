@@ -13,8 +13,10 @@ import {
 } from './contracts';
 import { createEditIcon, createFieldIcon } from './field-icons';
 import type { GlobalPreferences } from './global-preferences';
+import type { Language } from './i18n';
 import { isISODate, isRating, webURL } from './property-values';
 import { dateDay } from './query';
+import { createReadingProgressBar, readingProgressDetails } from './reading-progress';
 import { createAttachmentIcon, createItemTypeIcon } from './semantic-icons';
 
 export interface CellActions {
@@ -23,6 +25,8 @@ export interface CellActions {
   tagColor?: (row: Row, name: string) => { native?: string; tone?: OptionColorKey } | undefined;
   linkActions?: { open(url: string): void; copy(text: string): void };
   authorFormat?: () => GlobalPreferences['authorFormat'];
+  language?: Language;
+  showReadingProgress?(): boolean;
   toggle(row: Row, property: Property, checked: boolean): void;
   rate?(row: Row, property: Property, value: string | null): void;
   edit(
@@ -54,7 +58,7 @@ export interface CellActions {
 
 type ValueActions = Pick<
   CellActions,
-  'tagColor' | 'linkActions' | 'authorFormat' | 'rate' | 'columnName' | 'text'
+  'tagColor' | 'linkActions' | 'authorFormat' | 'language' | 'rate' | 'columnName' | 'text'
 >;
 
 interface Field {
@@ -138,10 +142,10 @@ function fitPills(table: HTMLTableElement): void {
   }
 
   const view = table.ownerDocument.defaultView;
-  if (wrap || !view) return;
+  if (!view) return;
   const clipped: PillFit[] = [];
   for (const strip of strips) {
-    if (strip.parentElement?.hidden) continue;
+    if (strip.parentElement?.hidden || (wrap && !strip.closest('[data-column="tags"]'))) continue;
     const available = strip.getBoundingClientRect().width;
     if (!available) continue;
     const gap = Number.parseFloat(view.getComputedStyle(strip).columnGap) || 0;
@@ -313,14 +317,26 @@ function createValueRenderers(document: Document, actions: ValueActions, card = 
 
   function creators({ cell, row }: Field): void {
     const full = row.creators;
-    const first = full.indexOf('; ');
-    cell.textContent =
-      actions.authorFormat?.() !== 'singleLine' &&
-      first !== -1 &&
-      full.indexOf('; ', first + 2) !== -1
-        ? `${full.slice(0, first)} et al.`
-        : valueText(full);
     cell.title = full;
+    const first = full.indexOf('; ');
+    const second = first === -1 ? -1 : full.indexOf('; ', first + 2);
+    if (second === -1 || actions.authorFormat?.() === 'singleLine') {
+      cell.textContent = full;
+      return;
+    }
+    let hidden = 2;
+    for (
+      let next = full.indexOf('; ', second + 2);
+      next !== -1;
+      next = full.indexOf('; ', next + 2)
+    )
+      hidden++;
+    const byline = element('span', 'zb-creator-byline');
+    byline.append(
+      element('span', 'zb-creator-first', full.slice(0, first)),
+      element('span', 'zb-creator-tail', ` et al. (+${hidden})`),
+    );
+    cell.append(byline);
   }
 
   function typeBadge(context: Field): void {
@@ -337,8 +353,20 @@ function createValueRenderers(document: Document, actions: ValueActions, card = 
   }
 
   function nativeNumber(context: Field): void {
-    const { cell, column, value } = context;
+    const { cell, column, row, value } = context;
     cell.classList.add('zb-cell-number');
+    if (column === 'readingProgress') {
+      const details = readingProgressDetails(
+        row,
+        actions.language ?? 'en',
+        typeof value === 'string' ? value : '',
+      );
+      if (details) {
+        cell.textContent = details.display ?? '—';
+        cell.title = details.label;
+      }
+      return;
+    }
     if (!card && value === '0' && (column === 'notesCount' || column === 'attachmentsCount'))
       return;
     plain(context);
@@ -593,7 +621,7 @@ export function createCellRenderers(document: Document, actions: CellActions) {
       content.textContent = fullText;
       return;
     }
-    const strip = pillStrip(context, pills, property);
+    const strip = pillStrip(context, pills, property, column === 'tags' ? fullText : undefined);
     if (!row.writable) strip.title = `${fullText} · ${cell.title}`;
     content.append(strip);
   }
@@ -630,20 +658,29 @@ export function createCellRenderers(document: Document, actions: CellActions) {
       title.title = actions.select
         ? rowName(context.row)
         : `${rowName(context.row)} · ${actions.text('locate')}`;
+      const layout = element('span', 'zb-title-layout');
       const actionsBox = element('span', 'zb-title-actions');
-      const open = element('button', 'zb-title-action', actions.text('open'));
-      open.type = 'button';
-      named(open, `${actions.text('open')} · ${rowName(context.row)}`);
-      open.addEventListener('click', () => actions.open(context.row, false));
-      actionsBox.append(open);
-      if (context.row.pdf) {
-        const pdf = element('button', 'zb-title-action', actions.text('openPDF'));
-        pdf.type = 'button';
-        named(pdf, `${actions.text('openPDF')} · ${rowName(context.row)}`);
-        pdf.addEventListener('click', () => actions.open(context.row, true));
-        actionsBox.append(pdf);
+      function openAction(pdf: boolean) {
+        const label = actions.text(pdf ? 'openPDF' : 'open');
+        const open = element('button', 'zb-title-action');
+        open.type = 'button';
+        named(open, `${label} · ${rowName(context.row)}`);
+        const icon = pdf
+          ? createAttachmentIcon(document, 'pdf')
+          : createItemTypeIcon(document, context.row.itemType ?? 'document');
+        icon.classList.add('zb-title-action-icon');
+        open.append(icon, element('span', 'zb-title-action-label', label));
+        open.addEventListener('click', () => actions.open(context.row, pdf));
+        return open;
       }
-      context.cell.append(title, actionsBox);
+      actionsBox.append(openAction(false));
+      if (context.row.pdf) actionsBox.append(openAction(true));
+      layout.append(title, actionsBox);
+      context.cell.append(layout);
+      if (context.row.pdf && actions.showReadingProgress?.() !== false) {
+        const progress = createReadingProgressBar(document, context.row, actions.language ?? 'en');
+        if (progress) context.cell.append(progress);
+      }
     },
     tags: editList,
     pdf(context) {

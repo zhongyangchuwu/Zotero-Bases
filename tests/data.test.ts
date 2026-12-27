@@ -97,6 +97,7 @@ function nativeItem(
     attachments?: readonly number[];
     trashedAttachments?: readonly number[];
     lastRead?: number;
+    pageIndex?: number;
     best?: Item;
   } = {},
 ) {
@@ -125,6 +126,7 @@ function nativeItem(
     dateAdded: flags.dateAdded ?? '2026-05-24 20:52:26',
     dateModified: '2026-05-26 09:02:15',
     attachmentLastRead: flags.lastRead ?? (flags.parentID ? null : undefined),
+    lastPageIndex: flags.pageIndex ?? null,
     itemTypeID,
     isRegularItem: () => flags.regular ?? (!flags.note && !flags.attachment),
     isNote: () => !!flags.note,
@@ -179,6 +181,8 @@ function nativeItem(
       includeTrashed
         ? [...(flags.attachments ?? []), ...(flags.trashedAttachments ?? [])]
         : (flags.attachments ?? []),
+    getAnnotations: (): readonly number[] => [],
+    getAttachmentLastPageIndex: (): number | null => item.lastPageIndex,
     getItemLastRead(): number | null {
       return null;
     },
@@ -193,7 +197,7 @@ function nativeItem(
       savedCollections = collections;
     }),
     savedExtra: () => onDisk,
-  } satisfies Item & { savedExtra: () => string };
+  } satisfies Item & { savedExtra: () => string; lastPageIndex: number | null };
   return item;
 }
 
@@ -303,6 +307,19 @@ function harness(
   const byID = new Map(items.map((item) => [item.id, item]));
   const cachedAttachments = new Map<number, Item>();
   for (const item of items) {
+    if (item.isFileAttachment()) {
+      item.getAnnotations = () =>
+        [...byID.values()]
+          .filter(
+            (child) =>
+              child.parentID === item.id &&
+              !child.deleted &&
+              !child.isRegularItem() &&
+              !child.isNote() &&
+              !child.isAttachment(),
+          )
+          .map(({ id }) => id);
+    }
     if (!item.isRegularItem()) continue;
     item.getItemLastRead = () => {
       let max: number | null = null;
@@ -338,11 +355,31 @@ function harness(
   const getDeleted = vi.fn(async (id: number) =>
     [...byID.values()].filter((item) => item.libraryID === id && item.deleted),
   );
+  const pageTotals = new Map<number, number | null>();
+  const pageQueries: number[][] = [];
+  const maxParameters = 2;
   const zotero: ZoteroData = {
     Libraries: {
       userLibraryID: 1,
       getAll: () => libraries,
       get: (id) => libraries.find(({ libraryID }) => libraryID === id) ?? false,
+    },
+    Groups: {
+      getLibraryIDFromGroupID: (id) =>
+        libraries.find(
+          ({ libraryType, libraryTypeID }) => libraryType === 'group' && libraryTypeID === id,
+        )?.libraryID ?? false,
+    },
+    DB: {
+      MAX_BOUND_PARAMETERS: maxParameters,
+      async queryAsync(_sql, ids) {
+        if (ids.length > maxParameters) throw new Error('Too many bound parameters');
+        pageQueries.push([...ids]);
+        return ids.flatMap((itemID) => {
+          const totalPages = pageTotals.get(itemID);
+          return totalPages === undefined ? [] : [{ itemID, totalPages }];
+        });
+      },
     },
     Items: {
       getAll,
@@ -455,6 +492,8 @@ function harness(
     loadDataTypes,
     getAsyncCalls,
     getByLibrary,
+    pageTotals,
+    pageQueries,
     getColors,
     prefObservers,
     nativeObservers,
@@ -790,8 +829,9 @@ describe('Zotero Bases host', () => {
     const catalog = await host.load('all');
     expect(catalog.rows).toHaveLength(322);
     expect(new Set(catalog.rows.map(({ id }) => id)).size).toBe(322);
-    expect(loadDataTypes).toHaveBeenCalledTimes(1);
+    expect(loadDataTypes).toHaveBeenCalledTimes(2);
     expect(loadDataTypes.mock.calls[0]?.[0]).toHaveLength(candidates.length + 1);
+    expect(loadDataTypes).toHaveBeenNthCalledWith(2, [pdf], ['childItems']);
     expect(loaded).toEqual(new Set(['itemData', 'creators', 'tags', 'childItems', 'collections']));
     expect(getAsyncCalls).toEqual([[500, 501]]);
     expect(getByLibrary.mock.calls).toEqual([
@@ -918,6 +958,233 @@ describe('Zotero Bases host', () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith('data');
     expect((await host.load('group:73')).rows[0]?.lastRead).toBe('');
     stop();
+  });
+
+  it('uses the primary PDF for reading progress and counts only active annotations on active PDFs', async () => {
+    const url = 'https://example.org/article';
+    const paper = nativeItem(1, 1, 'Citation Key: untouched', {
+      fields: { url },
+      notes: [10],
+      trashedNotes: [11],
+      attachments: [2, 3, 5],
+      trashedAttachments: [4],
+    });
+    const alternate = nativeItem(2, 1, '', { parentID: 1, attachment: 'pdf', pageIndex: 9 });
+    const primary = nativeItem(3, 1, '', {
+      parentID: 1,
+      attachment: 'pdf',
+      pageIndex: 1,
+      fields: { url },
+    });
+    const trashed = nativeItem(4, 1, '', { parentID: 1, attachment: 'pdf', deleted: true });
+    const epub = nativeItem(5, 1, '', { parentID: 1, attachment: 'epub' });
+    const standalone = nativeItem(6, 1, '', { attachment: 'pdf', pageIndex: 0 });
+    const unknownTotal = nativeItem(7, 1, '', { attachment: 'pdf', pageIndex: 4 });
+    const unread = nativeItem(8, 1, '', { attachment: 'pdf', pageIndex: -1 });
+    const noPDF = nativeItem(9, 1);
+    const annotations = [2, 3, 3, 4, 5, 6].map((parentID, i) =>
+      nativeItem(20 + i, 1, '', { parentID, regular: false, deleted: i === 2 }),
+    );
+    const items = [
+      paper,
+      alternate,
+      primary,
+      trashed,
+      epub,
+      standalone,
+      unknownTotal,
+      unread,
+      noPDF,
+    ];
+    const { host, owner, pageTotals } = harness([...items, ...annotations]);
+    pageTotals.set(alternate.id, 10);
+    pageTotals.set(primary.id, 3);
+    pageTotals.set(standalone.id, 1);
+    pageTotals.set(unknownTotal.id, null);
+    pageTotals.set(unread.id, 19);
+
+    const { rows } = await host.load('user');
+    const byRowID = new Map(rows.map((row) => [row.id, row]));
+    expect(byRowID.get(paper.id)).toMatchObject({
+      pdfID: primary.id,
+      readingPage: 2,
+      readingPages: 3,
+      annotationsCount: '2',
+      notesCount: '1',
+      attachmentsCount: '3',
+      extra: 'Citation Key: untouched',
+    });
+    expect(Number(byRowID.get(paper.id)?.readingProgress)).toBeCloseTo(200 / 3, 10);
+    expect(byRowID.get(standalone.id)).toMatchObject({
+      pdfID: standalone.id,
+      readingPage: 1,
+      readingPages: 1,
+      readingProgress: '100',
+      annotationsCount: '1',
+    });
+    expect(byRowID.get(unknownTotal.id)).toMatchObject({
+      readingPage: 5,
+      readingPages: undefined,
+      readingProgress: '',
+    });
+    expect(byRowID.get(unread.id)).toMatchObject({
+      readingPage: undefined,
+      readingPages: 19,
+      readingProgress: '0',
+    });
+    expect(byRowID.get(noPDF.id)).toMatchObject({
+      readingPage: undefined,
+      readingPages: undefined,
+      readingProgress: '',
+      annotationsCount: '0',
+    });
+    expect(rows.map(({ id }) => id)).toEqual([1, 6, 7, 8, 9]);
+    for (const { saveTx } of items) expect(saveTx).not.toHaveBeenCalled();
+    expect(owner.ZoteroPane.viewAttachment).not.toHaveBeenCalled();
+  });
+
+  it('updates page turns without a timestamp change, scoped settings, and newly indexed totals', async () => {
+    const key = 'SAMEPDF1';
+    const pdf = nativeItem(2, 1, '', {
+      key,
+      parentID: 1,
+      attachment: 'pdf',
+      lastRead: Date.UTC(2026, 4, 28) / 1_000,
+      pageIndex: 0,
+    });
+    const paper = nativeItem(1, 1, '', { attachments: [pdf.id] });
+    const groupPDF = nativeItem(3, 8, '', { key, attachment: 'pdf' });
+    const { host, emit, getAll, getDeleted, pageTotals, pageQueries } = harness([
+      paper,
+      pdf,
+      groupPDF,
+    ]);
+    pageTotals.set(pdf.id, 8);
+    const listener = vi.fn();
+    const stop = host.subscribe(listener);
+    try {
+      async function row(id: number) {
+        return (await host.load('all', { incremental: true })).rows.find(
+          (entry) => entry.id === id,
+        );
+      }
+      const first = await row(paper.id);
+      const unreadGroup = await row(groupPDF.id);
+      expect(first).toMatchObject({ readingPage: 1, readingProgress: '12.5' });
+      expect(unreadGroup?.readingProgress).toBe('0');
+      getAll.mockClear();
+      getDeleted.mockClear();
+      pageQueries.length = 0;
+
+      pdf.lastPageIndex = 1;
+      emit('pageChange', 'file', [pdf.id]);
+      expect(listener).toHaveBeenCalledExactlyOnceWith('data');
+      expect(await row(paper.id)).toMatchObject({
+        readingPage: 2,
+        readingProgress: '25',
+        lastRead: first?.lastRead,
+      });
+      expect(await row(groupPDF.id)).toBe(unreadGroup);
+      expect(pageQueries).toEqual([[pdf.id]]);
+      listener.mockClear();
+      emit('pageChange', 'file', [pdf.id]);
+      expect(listener).not.toHaveBeenCalled();
+
+      groupPDF.lastPageIndex = 4;
+      emit('add', 'setting', [`1/lastPageIndex_g73_${key}`]);
+      expect(await row(groupPDF.id)).toMatchObject({ readingPage: 5, readingProgress: '' });
+      expect((await row(paper.id))?.readingPage).toBe(2);
+
+      pageTotals.set(groupPDF.id, 4);
+      emit('index', 'item', [groupPDF.id]);
+      expect(await row(groupPDF.id)).toMatchObject({
+        readingPage: 5,
+        readingPages: 4,
+        readingProgress: '100',
+      });
+
+      pdf.lastPageIndex = null;
+      emit('delete', 'setting', [`1/lastPageIndex_u_${key}`]);
+      expect(await row(paper.id)).toMatchObject({ readingPage: undefined, readingProgress: '0' });
+      expect((await row(groupPDF.id))?.readingProgress).toBe('100');
+      expect(getAll).not.toHaveBeenCalled();
+      expect(getDeleted).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('refreshes linked and standalone PDF counts when annotations are added, moved, trashed, restored or erased', async () => {
+    const pdf = nativeItem(2, 1, '', { parentID: 1, attachment: 'pdf' });
+    const attachments = [pdf.id];
+    const trashedAttachments: number[] = [];
+    const paper = nativeItem(1, 1, '', { attachments, trashedAttachments, notes: [6] });
+    const standalone = nativeItem(3, 1, '', { attachment: 'pdf' });
+    const untouched = nativeItem(4, 1, '', { attachment: 'pdf' });
+    const annotation = nativeItem(5, 1, '', { parentID: pdf.id, regular: false });
+    const { host, byID, emit, getAll, getDeleted, pageQueries } = harness([
+      paper,
+      pdf,
+      standalone,
+      untouched,
+    ]);
+    const stop = host.subscribe(() => {});
+    try {
+      async function rows() {
+        const catalog = await host.load('user', { incremental: true });
+        return new Map(catalog.rows.map((row) => [row.id, row]));
+      }
+      const initial = await rows();
+      expect(initial.get(paper.id)).toMatchObject({ annotationsCount: '0', notesCount: '1' });
+      getAll.mockClear();
+      getDeleted.mockClear();
+      pageQueries.length = 0;
+      byID.set(annotation.id, annotation);
+      emit('add', 'item', [annotation.id]);
+      expect((await rows()).get(paper.id)).toMatchObject({
+        annotationsCount: '1',
+        notesCount: '1',
+      });
+
+      annotation.parentID = standalone.id;
+      emit('modify', 'item', [annotation.id]);
+      const moved = await rows();
+      expect(moved.get(paper.id)).toMatchObject({ annotationsCount: '0', notesCount: '1' });
+      expect(moved.get(standalone.id)?.annotationsCount).toBe('1');
+
+      annotation.deleted = true;
+      emit('trash', 'item', [annotation.id]);
+      expect((await rows()).get(standalone.id)?.annotationsCount).toBe('0');
+      annotation.deleted = false;
+      emit('modify', 'item', [annotation.id]);
+      expect((await rows()).get(standalone.id)?.annotationsCount).toBe('1');
+
+      annotation.parentID = pdf.id;
+      emit('modify', 'item', [annotation.id]);
+      expect((await rows()).get(paper.id)?.annotationsCount).toBe('1');
+      pdf.deleted = true;
+      attachments.pop();
+      trashedAttachments.push(pdf.id);
+      emit('trash', 'item', [pdf.id]);
+      expect((await rows()).get(paper.id)).toMatchObject({ pdf: false, annotationsCount: '0' });
+      pdf.deleted = false;
+      trashedAttachments.pop();
+      attachments.push(pdf.id);
+      emit('modify', 'item', [pdf.id]);
+      expect((await rows()).get(paper.id)).toMatchObject({ pdf: true, annotationsCount: '1' });
+
+      byID.delete(annotation.id);
+      emit('delete', 'item', [annotation.id]);
+      const erased = await rows();
+      expect(erased.get(paper.id)?.annotationsCount).toBe('0');
+      expect(erased.get(standalone.id)?.annotationsCount).toBe('0');
+      expect(erased.get(untouched.id)).toBe(initial.get(untouched.id));
+      expect(pageQueries.flat()).not.toContain(untouched.id);
+      expect(getAll).not.toHaveBeenCalled();
+      expect(getDeleted).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 
   it('keeps collection, unfiled and trash rows consistent, including standalone documents', async () => {
@@ -1741,7 +2008,7 @@ describe('Zotero Bases host', () => {
       [undefined, false],
     ]);
     expect(getAsyncCalls).toHaveLength(1);
-    expect(loadDataTypes).toHaveBeenCalledTimes(2);
+    expect(loadDataTypes).toHaveBeenCalledTimes(3);
     const [urlItems, dataTypes] = loadDataTypes.mock.calls[1]!;
     expect(new Set(urlItems.map(({ id }) => id))).toEqual(new Set([10, 11, 12, 13, 20, 21]));
     expect(dataTypes).toEqual(['itemData']);

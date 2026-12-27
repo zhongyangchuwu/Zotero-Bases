@@ -31,6 +31,8 @@ describe('BoardKeys', () => {
     ['ArrowRight', 'right'],
     ['ArrowUp', 'up'],
     ['ArrowDown', 'down'],
+    ['j', 'down'],
+    ['k', 'up'],
   ])('maps %s to navigation and allows repetition', (key, command) => {
     expect(press(key)).toBe(command);
     expect(press(key, { repeat: true }, 'lane')).toBe(command);
@@ -39,7 +41,7 @@ describe('BoardKeys', () => {
     expect(press(key, {}, null)).toBeUndefined();
   });
 
-  it.each(['h', 'j', 'k', 'l', 'o'])('leaves %s and its Shift form unbound', (key) => {
+  it.each(['h', 'l', 'o'])('leaves %s and its Shift form unbound', (key) => {
     expect(press(key)).toBeUndefined();
     expect(press(key, { shiftKey: true })).toBeUndefined();
     expect(press(key.toUpperCase(), { shiftKey: true })).toBeUndefined();

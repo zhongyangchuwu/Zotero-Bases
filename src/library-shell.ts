@@ -135,6 +135,7 @@ export function createLibraryShell(options: ShellOptions) {
   let leftOpen = initial.leftOpen ?? true;
   let mounted = false;
   let rightOpen = initial.rightOpen ?? false;
+  let triageInspector: boolean | undefined;
   let leftDrawer = false;
   let available = 0;
   const widths = {
@@ -243,8 +244,15 @@ export function createLibraryShell(options: ShellOptions) {
     const wasOpen = inspectorOpen();
     if (leftFits() || (rightOpen && !rightFits())) leftDrawer = false;
     const next: Record<Side, Layout> = {
-      left: leftDrawer ? 'overlay' : leftFits() && leftOpen ? 'docked' : 'closed',
-      right: rightOpen ? (rightFits() ? 'docked' : 'overlay') : 'closed',
+      left:
+        triageInspector !== undefined
+          ? 'closed'
+          : leftDrawer
+            ? 'overlay'
+            : leftFits() && leftOpen
+              ? 'docked'
+              : 'closed',
+      right: (triageInspector ?? rightOpen) ? (rightFits() ? 'docked' : 'overlay') : 'closed',
     };
     for (const side of ['left', 'right'] as const) {
       const { wrapper, toggle } = sides[side];
@@ -298,10 +306,13 @@ export function createLibraryShell(options: ShellOptions) {
     if (leftDrawer) filter.focus({ preventScroll: true });
   }
 
-  function toggleInspector(open = !rightOpen): void {
-    if (rightOpen === open) return;
-    rightOpen = open;
-    remember();
+  function toggleInspector(open = !(triageInspector ?? rightOpen)): void {
+    if ((triageInspector ?? rightOpen) === open) return;
+    if (triageInspector !== undefined) triageInspector = open;
+    else {
+      rightOpen = open;
+      remember();
+    }
     updateLayout();
   }
 
@@ -948,6 +959,12 @@ export function createLibraryShell(options: ShellOptions) {
     render,
     toggleInspector,
     inspectorOpen,
+    triage(active: boolean) {
+      leftDrawer = false;
+      // A drawer would cover the paper on a narrow screen. Keep it one keystroke away.
+      triageInspector = active ? rightFits() : undefined;
+      updateLayout();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

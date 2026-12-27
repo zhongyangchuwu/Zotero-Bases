@@ -18,6 +18,7 @@ import {
   type ReadingBand,
   type ReadingRows,
 } from './reading-layout';
+import { createReadingProgressBar } from './reading-progress';
 import { createAttachmentIcon } from './semantic-icons';
 import type { resolveTagColors } from './tag-colors';
 import { VirtualLayout } from './virtual-layout';
@@ -31,6 +32,7 @@ export interface ReadingCardsModel {
   columns: readonly Column[];
   resetScroll: boolean;
   loading: boolean;
+  emptyMessage?: string;
   revision: number;
 }
 
@@ -74,6 +76,7 @@ const words = {
   expandAbstract: ['Show abstract', '展开摘要'],
   collapseAbstract: ['Hide full abstract', '收起摘要'],
   openPDF: ['Open PDF', '打开 PDF'],
+  noPDF: ['No PDF', '无 PDF'],
   collection: ['Collections', '分类'],
   more: ['More actions', '更多操作'],
   rating: ['Rating', '评分'],
@@ -132,6 +135,7 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
   const mounted = new Map<string, BandNode>();
   const expanded = new Set<number>();
   const drawField = createBoardFieldRenderer(doc, {
+    language: options.language,
     tagColor: options.tagColor,
     columnName: options.columnName,
     text: (key) => (Object.hasOwn(words, key) ? text(key as keyof typeof words) : ''),
@@ -234,18 +238,15 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
 
   function metadata(row: Row, title: string): HTMLElement {
     const about = element('div', 'zb-reading-about');
+    const authors = row.creators ? element('div', 'zb-reading-authors') : undefined;
+    if (authors) drawField(authors, row, 'creators', undefined, row.creators);
     if (mode === 'gallery') {
-      const split = row.creators.indexOf(';');
-      const author = split < 0 ? row.creators : row.creators.slice(0, split);
-      const label = [row.year, author].filter(Boolean).join(' · ');
-      about.textContent = label;
-      about.title = label;
+      const year = row.year && `${row.year}${authors ? ' · ' : ''}`;
+      if (year) about.append(element('span', 'zb-reading-year', year));
+      if (authors) about.append(authors);
+      about.title = `${year}${row.creators}`;
     } else {
-      if (row.creators) {
-        const authors = element('div', 'zb-reading-authors', row.creators);
-        authors.title = row.creators;
-        about.append(authors);
-      }
+      if (authors) about.append(authors);
       const citation = element('div', 'zb-reading-citation');
       const label = [row.year, row.source].filter(Boolean).join(' · ');
       if (label) {
@@ -270,6 +271,7 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
   function abstract(row: Row, value: string): HTMLElement {
     const section = element('div', 'zb-reading-summary');
     const paragraph = element('p', 'zb-reading-abstract', value);
+    paragraph.title = value;
     const toggle = button('abstract', text('expandAbstract'), () => {
       if (!expanded.delete(row.id)) expanded.add(row.id);
       sync();
@@ -297,16 +299,15 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
       list.append(tags);
     }
     for (const { column, property, label } of fields) {
+      if (column === 'readingProgress' && !row.pdf) continue;
       const value = property
         ? readProperty(row.extra, property)
         : isNativeColumn(column)
-          ? row[column]
-          : undefined;
+          ? (row[column] ?? null)
+          : null;
       if (
-        value === undefined ||
-        value === null ||
-        value === '' ||
-        (Array.isArray(value) && value.length === 0)
+        column !== 'readingProgress' &&
+        (value === null || value === '' || (Array.isArray(value) && value.length === 0))
       )
         continue;
       const badge = element('span', 'zb-reading-field');
@@ -335,12 +336,10 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     const current = options.rating(row);
     for (let stars = 1; stars <= 5; stars++) {
       const label = zh ? `${stars} 星` : `${stars} ${stars === 1 ? 'star' : 'stars'}`;
-      const rate = button(
-        `rate-${stars}`,
-        label,
-        () => options.rate(row, stars),
-        stars <= current ? '★' : '☆',
-      );
+      const rate = button(`rate-${stars}`, label, () => options.rate(row, stars));
+      const star = createFieldIcon(doc, 'property:rating', 'rating');
+      star.classList.add('zb-reading-star');
+      rate.append(star);
       rate.disabled = !row.writable;
       rate.setAttribute('aria-pressed', String(stars === current));
       rate.toggleAttribute('data-filled', stars <= current);
@@ -366,11 +365,17 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     };
     cover.node.setAttribute('aria-hidden', 'true');
     cover.node.dataset.tone = choiceTone(row.source || row.year || row.type);
-    cover.design.replaceChildren(
-      element('span', 'zb-reading-cover-kicker', [row.type, row.year].filter(Boolean).join(' · ')),
-      element('span', 'zb-reading-cover-title', title),
-    );
-    if (row.source) cover.design.append(element('span', 'zb-reading-cover-venue', row.source));
+    cover.node.title = title;
+    const kicker = [row.type, row.year].filter(Boolean).join(' · ');
+    const heading = element('span', 'zb-reading-cover-title', title);
+    cover.design.replaceChildren(heading);
+    if (kicker) cover.design.prepend(element('span', 'zb-reading-cover-kicker', kicker));
+    if (row.source) {
+      const venue = element('span', 'zb-reading-cover-venue', row.source);
+      venue.title = row.source;
+      cover.design.append(venue);
+    }
+    if (!row.pdf) cover.design.append(element('span', 'zb-reading-cover-status', text('noPDF')));
     if (!reuse) cover.node.append(cover.design);
     return cover;
   }
@@ -443,6 +448,10 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
       footer.append(actions);
       body.append(footer);
       node.replaceChildren(body, check);
+      if (!model?.view.hideReadingProgress) {
+        const progress = createReadingProgressBar(doc, row, options.language);
+        if (progress) node.prepend(progress);
+      }
     }
     const card = { node, row, check, paint, cover };
     cards.set(row.id, card);
@@ -675,10 +684,36 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     });
   }
 
+  function focusItem(id: number): boolean {
+    const position = packed.positions.get(id);
+    if (!position || !geometry || root.hidden) return false;
+    const { band } = position;
+    const { height } = geometry;
+    const top = root.scrollTop;
+    function revealTop() {
+      const start = layout.offset(band);
+      const end = layout.offset(band + 1);
+      // An expanded abstract can be taller than the viewport. Keep its title visible.
+      return start < top || end - start > height ? start : Math.max(top, end - height);
+    }
+    const next = revealTop();
+    if (Math.abs(next - top) > 0.5 || !cards.has(id)) {
+      // Position and mount in the same turn. Queuing smooth scroll here loses
+      // consecutive key presses when the compositor is still on the old band.
+      paintWindow(next, id);
+      if (measureMounted()) paintWindow(revealTop(), id);
+    }
+    options.activate(id);
+    syncSelection(id);
+    cards.get(id)!.node.focus({ preventScroll: true });
+    return true;
+  }
+
   function key(event: KeyboardEvent) {
     if (
       event.defaultPrevented ||
       event.isComposing ||
+      event.keyCode === 229 ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
@@ -692,35 +727,16 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     const id = Number(node.dataset.itemId);
     const row = cards.get(id)?.row;
     if (!row) return;
-    const next = adjacentReadingRow(packed, id, event.key, mode === 'gallery');
-    if (next && geometry) {
-      const index = packed.positions.get(next.id)!.band;
-      const start = layout.offset(index);
-      const end = layout.offset(index + 1);
-      const top = root.scrollTop;
-      paintWindow(top, next.id);
-      options.activate(next.id);
-      syncSelection(next.id);
-      cards.get(next.id)?.node.focus({ preventScroll: true });
-      // Tall expanded abstracts align at their beginning rather than hiding their title.
-      const scroll =
-        start < top || (end > top + geometry.height && end - start > geometry.height)
-          ? start
-          : Math.max(top, end - geometry.height);
-      if (scroll !== top) {
-        const reduced = win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        if (root.scrollTo) root.scrollTo({ top: scroll, behavior: reduced ? 'auto' : 'smooth' });
-        else {
-          root.scrollTop = scroll;
-          schedule();
-        }
-      }
-    } else if (!event.repeat && event.key.toLowerCase() === 'o' && row.pdf) options.open(row);
+    const direction = event.key === 'j' ? 'ArrowDown' : event.key === 'k' ? 'ArrowUp' : event.key;
+    if (direction !== event.key && root.closest('[data-triage]')) return;
+    const next = adjacentReadingRow(packed, id, direction, mode === 'gallery');
+    if (next) focusItem(next.id);
+    else if (!event.repeat && event.key.toLowerCase() === 'o' && row.pdf) options.open(row);
     else if (!event.repeat && row.writable && /^[1-5]$/.test(event.key))
       options.rate(row, Number(event.key));
     else if (
-      !['ArrowUp', 'ArrowDown'].includes(event.key) &&
-      !(mode === 'gallery' && ['ArrowLeft', 'ArrowRight'].includes(event.key))
+      !['ArrowUp', 'ArrowDown'].includes(direction) &&
+      !(mode === 'gallery' && ['ArrowLeft', 'ArrowRight'].includes(direction))
     )
       return;
     event.preventDefault();
@@ -746,9 +762,17 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     const fieldsChanged = columnsChanged || previous?.properties !== next.properties;
     const abstractsChanged =
       Boolean(previous?.view.hideAbstracts) !== Boolean(next.view.hideAbstracts);
+    const progressChanged =
+      Boolean(previous?.view.hideReadingProgress) !== Boolean(next.view.hideReadingProgress);
     if (changedView) expanded.clear();
     if (fieldsChanged) updateFields(next);
-    if (changedView || fieldsChanged || abstractsChanged || previous?.revision !== next.revision)
+    if (
+      changedView ||
+      fieldsChanged ||
+      abstractsChanged ||
+      progressChanged ||
+      previous?.revision !== next.revision
+    )
       paint++;
     if (!previous) {
       root.replaceChildren(message, track, probe);
@@ -764,7 +788,11 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
     root.setAttribute('aria-label', text(mode));
     root.setAttribute('aria-busy', String(next.loading));
     message.hidden = !next.loading && (next.groups ? next.groups.length > 0 : next.rows.length > 0);
-    message.textContent = message.hidden ? '' : text(next.loading ? 'loading' : 'empty');
+    message.textContent = message.hidden
+      ? ''
+      : next.loading
+        ? text('loading')
+        : (next.emptyMessage ?? text('empty'));
     track.hidden = next.loading;
     const size = dimensions(next.view);
     if (changedView || size.width !== geometry?.width || fieldsChanged || abstractsChanged)
@@ -811,6 +839,7 @@ export function createReadingCards(root: HTMLElement, options: ReadingCardsOptio
 
   return {
     render,
+    focusItem,
     syncSelection: () => {
       if (model) syncSelection();
     },

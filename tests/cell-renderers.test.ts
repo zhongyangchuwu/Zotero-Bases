@@ -35,7 +35,12 @@ const labels = {
   untitled: 'Untitled',
 };
 
-function fixture(doc = document, enableLinks = true, tagColor?: CellActions['tagColor']) {
+function fixture(
+  doc = document,
+  enableLinks = true,
+  tagColor?: CellActions['tagColor'],
+  progress?: Pick<CellActions, 'language' | 'showReadingProgress'>,
+) {
   const open = vi.fn<CellActions['open']>();
   const edit = vi.fn<CellActions['edit']>();
   const toggle = vi.fn<CellActions['toggle']>();
@@ -51,6 +56,7 @@ function fixture(doc = document, enableLinks = true, tagColor?: CellActions['tag
     rate,
     columnName: (column) => column.replace('property:', ''),
     text: (key) => labels[key],
+    ...progress,
   });
   return { ...renderers, open, edit, toggle, rate, openLink, copyDOI };
 }
@@ -78,11 +84,23 @@ describe('cell renderers', () => {
     ['', ''],
     ['Ada Lovelace', 'Ada Lovelace'],
     ['Ada Lovelace; Grace Hopper', 'Ada Lovelace; Grace Hopper'],
-    [row.creators, 'Ada Lovelace et al.'],
+    [row.creators, 'Ada Lovelace et al. (+2)'],
   ])('shows concise author names but retains %j as the tooltip', (creators, display) => {
     const { render } = fixture();
     const cell = render({ ...row, creators }, 'creators', undefined, creators);
     expect(cell.textContent).toBe(display);
+    expect(cell.title).toBe(creators);
+  });
+
+  it('summarizes a deep author list without losing the complete cell tooltip', () => {
+    const creators = [
+      'Mira Rivera',
+      ...Array.from({ length: 26 }, (_, i) => `Coauthor ${i + 1}`),
+      'Adrian Ito',
+    ].join('; ');
+    const { render } = fixture();
+    const cell = render({ ...row, creators }, 'creators', undefined, creators);
+    expect(cell.textContent).toBe('Mira Rivera et al. (+27)');
     expect(cell.title).toBe(creators);
   });
 
@@ -421,6 +439,7 @@ describe('cell renderers', () => {
     const locate = get<HTMLButtonElement>(cell, '.zb-item-title');
     const controls = Array.from(cell.querySelectorAll<HTMLButtonElement>('.zb-title-action'));
     expect(controls.map((button) => button.textContent)).toEqual(['Open', 'Open PDF']);
+    expect(controls.every((button) => button.querySelector('[aria-hidden=true]'))).toBe(true);
     expect(controls.map((button) => button.getAttribute('aria-label'))).toEqual([
       'Open · A Paper',
       'Open PDF · A Paper',
@@ -437,6 +456,68 @@ describe('cell renderers', () => {
     ]);
     const noPdf = render({ ...row, pdf: false }, 'title', undefined, row.title);
     expect(noPdf.querySelectorAll('.zb-title-action')).toHaveLength(1);
+  });
+
+  it('adds PDF progress to the title only while the display setting is on', () => {
+    let shown = true;
+    const { render } = fixture(document, true, undefined, {
+      language: 'zh-CN',
+      showReadingProgress: () => shown,
+    });
+    const reading = { ...row, readingPage: 9, readingPages: 14, readingProgress: '64.285714' };
+    const selector = '.zb-reading-progress';
+    const title = render(reading, 'title', undefined, reading.title);
+    const bar = get(title, selector);
+    expect(bar.title).toBe('第 9/14 页 · 64%');
+    expect(bar.getAttribute('aria-label')).toBe(bar.title);
+    expect(bar.style.getPropertyValue('--zb-reading-percent')).toBe('64.285714%');
+    expect(
+      render({ ...reading, pdf: false }, 'title', undefined, reading.title).querySelector(selector),
+    ).toBeNull();
+    shown = false;
+    expect(render(reading, 'title', undefined, reading.title).querySelector(selector)).toBeNull();
+    shown = true;
+    for (const [percent, page, label] of [
+      [0, undefined, '未开始'],
+      [1, 1, '第 1/100 页 · 1%'],
+      [100, 100, '第 100/100 页 · 100%'],
+    ] as const) {
+      const item = {
+        ...row,
+        readingProgress: String(percent),
+        readingPage: page,
+        readingPages: 100,
+      };
+      const progress = get(render(item, 'title', undefined, item.title), selector);
+      expect(progress.title).toBe(label);
+      expect(progress.hasAttribute('data-started')).toBe(percent > 0);
+      expect(progress.style.getPropertyValue('--zb-reading-percent')).toBe(
+        percent ? `${percent}%` : '',
+      );
+    }
+  });
+
+  it('formats numeric progress and distinguishes unknown totals from unread PDFs', () => {
+    const { render } = fixture();
+    const progress = (item: Row) =>
+      render(item, 'readingProgress', undefined, item.readingProgress ?? null);
+    const known = progress({
+      ...row,
+      readingPage: 9,
+      readingPages: 14,
+      readingProgress: '64.285714',
+    });
+    expect(known.textContent).toBe('64%');
+    expect(known.title).toBe('Page 9/14 · 64%');
+    const unknown = progress({ ...row, readingPage: 9, readingProgress: '' });
+    expect(unknown.textContent).toBe('—');
+    expect(unknown.title).toBe('Page 9 · Total pages unknown');
+    const unread = progress({ ...row, readingProgress: '0' });
+    expect(unread.textContent).toBe('0%');
+    expect(unread.title).toBe('Not started');
+    const noPDF = progress({ ...row, pdf: false });
+    expect(noPDF.textContent).toBe('');
+    expect(noPDF.title).toBe('');
   });
 
   it('creates decorative field icons in the supplied document', () => {
@@ -687,6 +768,7 @@ describe('cell renderers', () => {
 
     fitPills(table);
     expect(visible()).toEqual(['Topic A', 'Topic B', '+1']);
+    expect(more.title).toBe(row.tags.join('; '));
     expect(opener.getAttribute('aria-label')).toBe(
       'Edit · tags · A Paper: Topic A; Topic B; Long Topic C',
     );
@@ -701,8 +783,7 @@ describe('cell renderers', () => {
     expect(visible()).toEqual(['+3']);
     workspace.dataset.density = 'wrap';
     fitPills(table);
-    expect(visible()).toEqual(row.tags);
-    expect(more.hidden).toBe(true);
+    expect(visible()).toEqual(['+3']);
     workspace.dataset.density = 'dense';
     available = 132;
     fitPills(table);

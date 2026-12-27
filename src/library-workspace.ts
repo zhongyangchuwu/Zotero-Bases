@@ -273,6 +273,7 @@ export function createLibraryWorkspace(options: LibraryOptions) {
     key,
     activate,
     inspect,
+    triage: shell.triage,
     activeID: () => activeID,
     cardMenu(row: Row, anchor: HTMLElement, mode: 'collection' | 'more') {
       const batch = selected.has(row.id) ? selectedRows() : [row];

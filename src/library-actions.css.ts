@@ -5,17 +5,23 @@ export const libraryActionsCSS = String.raw`
   --zb-command-rule: color-mix(in srgb, var(--zb-border) 72%, transparent);
   position: relative;
   padding: 0.48em 0.65em;
-  gap: 0.35em;
+  gap: 0.4em;
 }
 .zb-workspace[data-native] .zb-panel { position: relative; min-width: 0; gap: 0.4em; }
-.zb-workspace[data-native] :is(.zb-top, .zb-toolbar) { gap: 0.25em 0.38em; }
-.zb-workspace[data-native] .zb-top { border-bottom: 1px solid var(--zb-command-rule); padding-block-end: 0.35em; }
+.zb-workspace[data-native] :is(.zb-top, .zb-toolbar) { gap: 0.27em 0.35em; }
+.zb-workspace[data-native] .zb-top { border-bottom: 1px solid var(--zb-command-rule); padding-block-end: 0.4em; }
 .zb-workspace[data-native] .zb-tabs { flex-wrap: nowrap; flex: 1 1 10em; }
 .zb-workspace[data-native] .zb-tabs .zb-tool-icon { flex: none; }
 .zb-workspace[data-native] .zb-tablist { min-width: 0; }
-.zb-workspace[data-native] .zb-tablist button:not([aria-selected='true']) { color: var(--zb-muted); background: transparent; border-color: transparent; }
+.zb-workspace[data-native] .zb-tablist button {
+  flex: none;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zb-workspace[data-native] .zb-tablist button:not([aria-selected='true'], :hover) { color: var(--zb-muted); background: transparent; border-color: transparent; }
 .zb-workspace[data-native] .zb-toolbar { font-size: 0.95em; }
-.zb-workspace[data-native] .zb-scope { min-width: 0; max-width: min(100%, 15em); flex-wrap: nowrap; }
+.zb-workspace[data-native] .zb-scope { min-width: 0; max-width: min(100%, 14em); flex-wrap: nowrap; }
 .zb-workspace[data-native] .zb-scope .zb-select-chevron { grid-template-columns: minmax(0, 1fr); max-width: 100%; }
 .zb-workspace[data-native] .zb-scope > span:first-child { display: none; }
 .zb-workspace[data-native] .zb-scope select { min-width: 0; width: 100%; max-width: 100%; text-overflow: ellipsis; font-weight: 550; }
@@ -41,7 +47,7 @@ export const libraryActionsCSS = String.raw`
 }
 .zb-workspace .zb-item-menu button { max-inline-size: min(32em, 80vw); white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .zb-workspace .zb-item-menu kbd { color: var(--zb-muted); font: inherit; font-size: 0.88em; }
-.zb-workspace .zb-item-menu button:focus-visible { background: var(--zb-selected); outline: none; }
+.zb-workspace .zb-item-menu button:focus-visible { background: var(--zb-selected); outline-offset: -2px; }
 .zb-workspace .zb-item-menu hr { margin-block: 0.2em; }
 .zb-workspace .zb-erase-confirm { padding: 1em; gap: 1em; width: min(24em, 90vw); }
 .zb-workspace .zb-erase-confirm .zb-line { justify-content: end; }
@@ -82,6 +88,5 @@ export const libraryActionsCSS = String.raw`
 .zb-workspace[data-native] :is([data-column='notesCount'], [data-column='attachmentsCount']):is(td, .zb-board-card-value):hover { color: var(--zb-accent); text-decoration: underline; }
 .zb-workspace[data-native][data-appearance='terminal'] { --zb-command-radius: 0; }
 .zb-workspace[data-native][data-appearance='terminal'] :is(.zb-item-menu kbd, .zb-native-bulk strong) { font-family: ui-monospace, monospace; }
-.zb-workspace[data-native][data-appearance='modern'] { --zb-command-radius: 0.85em; gap: 0.55em; }
-.zb-workspace[data-native][data-appearance='modern'] :is(.zb-top, .zb-toolbar) { gap: 0.35em 0.5em; }
+.zb-workspace[data-native][data-appearance='modern'] { --zb-command-radius: 0.75em; }
 `;

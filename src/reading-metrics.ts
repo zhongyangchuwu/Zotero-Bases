@@ -8,6 +8,7 @@ import {
 import { readProperty } from './extra';
 import type { Language } from './i18n';
 import { cellValue } from './query';
+import { formatReadingPercent } from './reading-progress';
 
 export const STAR_TAG = /^★{1,5}$/u;
 
@@ -62,9 +63,12 @@ export function summarize(
   if (!metric) return pdf;
   const mean = metric.operation === 'mean';
   const label = language === 'zh-CN' ? (mean ? '平均' : '总和') : mean ? 'Avg' : 'Sum';
+  const amount = mean ? total / values : total;
   const value = !values
     ? '—'
-    : (mean ? total / values : total).toLocaleString(language, { maximumFractionDigits: 3 });
+    : column === 'readingProgress'
+      ? formatReadingPercent(amount, language)
+      : amount.toLocaleString(language, { maximumFractionDigits: 3 });
   const name = isNativeColumn(metric.column)
     ? NATIVE_COLUMN_BY_KEY[metric.column].labels[language === 'zh-CN' ? 1 : 0]
     : property?.key;

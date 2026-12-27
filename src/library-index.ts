@@ -124,6 +124,9 @@ export type MainAttachment = { readonly item: NativeItem; readonly kind: Attachm
 export type AttachmentRead = {
   readonly item: NativeItem;
   readonly lastRead: NativeItem['attachmentLastRead'];
+  /** Native zero-based index; null means unread, undefined means not the selected PDF. */
+  readonly pageIndex?: number | null;
+  readonly annotations?: readonly number[];
 };
 
 export type LibraryRow = {
@@ -245,7 +248,12 @@ export class LibraryIndex {
           if (!notes.size) this.relatedNotes.delete(source);
           affected.add(source);
         }
-      for (const read of old.reads) this.reads.delete(read.item.id);
+      for (const { item, annotations } of old.reads) {
+        this.reads.delete(item.id);
+        for (const annotation of annotations ?? []) {
+          if (this.childParents.get(annotation) === item.id) this.childParents.delete(annotation);
+        }
+      }
     }
     if (topology) {
       this.topology = topology;
@@ -273,7 +281,11 @@ export class LibraryIndex {
           notes.add(id);
           affected.add(source);
         }
-      for (const read of entry.reads) this.reads.set(read.item.id, read);
+      for (const read of entry.reads) {
+        this.reads.set(read.item.id, read);
+        for (const annotation of read.annotations ?? [])
+          this.childParents.set(annotation, read.item.id);
+      }
     }
     for (const id of affected) this.publish(id);
   }

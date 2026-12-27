@@ -13,6 +13,7 @@ export interface BoardRender {
   readonly lanes: readonly BoardLane[];
   readonly rating?: Property;
   readonly loading: boolean;
+  readonly emptyMessage?: string;
   readonly cardRevision?: number;
 }
 
@@ -28,6 +29,7 @@ export interface BoardActions {
 export interface BoardController {
   render(state: BoardRender): void;
   key(event: KeyboardEvent): boolean;
+  focusItem(id: number): void;
   rate(row: Row, property: Property, value: string | null): Promise<void>;
   clear(): void;
   dispose(): void;
@@ -445,7 +447,10 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
       lanes.clear();
       finishDrag();
       follow = undefined;
-      const label = text(next.loading ? 'loading' : property ? 'noMatches' : 'setup');
+      const label =
+        !next.loading && property
+          ? (next.emptyMessage ?? text('noMatches'))
+          : text(next.loading ? 'loading' : 'setup');
       if (messageText.textContent !== label) messageText.textContent = label;
       properties.hidden = next.loading || Boolean(property);
       if (message.parentNode !== root) root.append(message);
@@ -814,6 +819,14 @@ export function createBoard(root: HTMLElement, actions: BoardActions): BoardCont
   return {
     render,
     key,
+    focusItem(id) {
+      const match = findRow(id);
+      if (match) focusLane(match.lane, match.index);
+      else
+        (properties.isConnected && !properties.hidden ? properties : root).focus({
+          preventScroll: true,
+        });
+    },
     rate,
     clear,
     dispose() {

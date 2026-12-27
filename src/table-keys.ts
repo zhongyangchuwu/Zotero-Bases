@@ -25,8 +25,10 @@ export class TableKeys {
         return 'left';
       case 'ArrowRight':
         return 'right';
+      case 'j':
       case 'ArrowDown':
         return 'down';
+      case 'k':
       case 'ArrowUp':
         return 'up';
       case 'Enter':

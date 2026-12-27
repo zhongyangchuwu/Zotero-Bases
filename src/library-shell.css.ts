@@ -115,13 +115,13 @@ export const libraryShellCSS = String.raw`
   background: var(--zb-accent);
 }
 .zb-workspace .zb-tree-heading {
-  padding: 0.54em 0.7em 0.3em;
+  padding: 0.6em 0.7em 0.2em;
   color: var(--zb-text);
   font-size: 0.9em;
   font-weight: 600;
 }
 .zb-workspace .zb-tree-path {
-  padding: 0 0.8em 0.45em;
+  padding: 0 0.8em 0.5em;
   color: var(--zb-muted);
   font-size: 0.78em;
   white-space: nowrap;
@@ -131,14 +131,14 @@ export const libraryShellCSS = String.raw`
 .zb-workspace .zb-tree-filter {
   margin: 0 0.46em 0.34em;
   min-width: 0;
-  background: var(--zb-bg);
+  background: var(--zb-table-bg);
   font-size: 0.88em;
 }
 .zb-workspace .zb-library-tree {
   flex: 0 1 auto;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0.16em 0.32em 0.42em;
+  padding: 0.24em 0.32em 0.42em;
 }
 .zb-workspace .zb-tree-empty {
   color: var(--zb-muted);
@@ -173,7 +173,7 @@ export const libraryShellCSS = String.raw`
   font-weight: 600;
 }
 .zb-workspace .zb-tree-item:focus-visible > .zb-tree-node {
-  outline: 2px solid var(--zb-accent);
+  outline: 2px solid var(--zb-focus-ring);
   outline-offset: -2px;
 }
 .zb-workspace .zb-tree-item[data-drop-target] > .zb-tree-node {

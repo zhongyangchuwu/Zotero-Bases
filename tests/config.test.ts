@@ -611,6 +611,8 @@ describe('reading layouts and grouped filters', () => {
         ],
         quickFilters: [recent, stale],
         hideAbstracts: false,
+        hideReadingProgress: true,
+        columns: ['title', 'readingProgress', 'annotationsCount'],
         gallerySize: 'S',
       },
       { ...secondView, id: 'gallery', layout: 'gallery', gallerySize: 'M', hideAbstracts: true },
@@ -622,6 +624,7 @@ describe('reading layouts and grouped filters', () => {
         filterLogic: 'and',
         filterGroups: [],
         quickFilters: [],
+        hideReadingProgress: false,
       },
       { ...secondView, id: 'legacy' },
     ];
@@ -662,6 +665,7 @@ describe('reading layouts and grouped filters', () => {
       { gallerySize: 'XL' },
       { hideAbstracts: null },
       { hideAbstracts: 'false' },
+      { hideReadingProgress: 'true' },
       { layout: 'cards' },
     ];
     for (const bad of invalid) {

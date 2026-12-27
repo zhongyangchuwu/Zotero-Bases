@@ -10,6 +10,8 @@ it('keeps the eight default columns and exposes every requested Zotero field exa
     'date',
     'dateModified',
     'lastRead',
+    'readingProgress',
+    'annotationsCount',
     'notesCount',
     'attachmentsCount',
     'doi',

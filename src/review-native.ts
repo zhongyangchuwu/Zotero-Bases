@@ -1,11 +1,16 @@
+import type { Prefs } from './config';
 import type { LibraryScope } from './contracts';
 import type { ZoteroData } from './data';
 import { messages } from './i18n';
 import { libraryScopeID, libraryWritable } from './library-index';
-import { reviewNote, reviewText, type ReviewData, type ReviewFormat } from './review-export';
+import { betterBibTeXLookup } from './review-citekeys';
+import { reviewNote, type ReviewData, type ReviewFormat } from './review-export';
+import { createReviewStore, type ReviewStore } from './review-preferences';
 
 export interface ReviewHost {
-  save(data: ReviewData, format: ReviewFormat): Promise<boolean>;
+  readonly store: ReviewStore;
+  readonly lookup?: (id: number) => string | undefined;
+  save(data: ReviewData, format: ReviewFormat, content: string): Promise<boolean>;
   note(data: ReviewData, scope: LibraryScope): Promise<number>;
 }
 
@@ -25,8 +30,10 @@ type ChromeWindow = Window & {
   IOUtils: { writeUTF8(path: string, text: string): Promise<number> };
 };
 
-type NoteZotero = ZoteroData & {
-  Item: new (type: 'note') => {
+export type ReviewZotero = ZoteroData & {
+  readonly Prefs: Pick<Prefs, 'get' | 'set'>;
+  readonly BetterBibTeX?: unknown;
+  readonly Item: new (type: 'note') => {
     libraryID: number;
     setNote(html: string): void;
     addToCollection(id: number): void;
@@ -37,6 +44,7 @@ type NoteZotero = ZoteroData & {
 const formats = {
   markdown: { extension: 'md', filter: 'Markdown' },
   latex: { extension: 'tex', filter: 'LaTeX' },
+  typst: { extension: 'typ', filter: 'Typst' },
   csv: { extension: 'csv', filter: 'CSV' },
 } as const;
 
@@ -55,7 +63,7 @@ function filename(title: string, fallback: string, extension: string): string {
   return `${name || fallback}.${extension}`;
 }
 
-export function createReviewHost(zotero: ZoteroData, owner: Window): ReviewHost {
+export function createReviewHost(zotero: ReviewZotero, owner: Window): ReviewHost {
   const chrome = owner as ChromeWindow;
 
   function writableLibrary(id: number) {
@@ -72,7 +80,16 @@ export function createReviewHost(zotero: ZoteroData, owner: Window): ReviewHost 
   }
 
   return {
-    async save(data, format) {
+    store: createReviewStore(zotero.Prefs),
+    get lookup() {
+      try {
+        return betterBibTeXLookup(zotero.BetterBibTeX);
+      } catch {
+        // The optional extension's global can disappear during shutdown.
+        return undefined;
+      }
+    },
+    async save(data, format, content) {
       const text = messages(labels, data.language);
       const { extension, filter } = formats[format];
       const { FilePicker } = chrome.ChromeUtils.importESModule(
@@ -84,7 +101,7 @@ export function createReviewHost(zotero: ZoteroData, owner: Window): ReviewHost 
       picker.defaultExtension = extension;
       picker.appendFilter(filter, `*.${extension}`);
       if ((await picker.show()) === picker.returnCancel) return false;
-      await chrome.IOUtils.writeUTF8(picker.file, reviewText(data, format));
+      await chrome.IOUtils.writeUTF8(picker.file, content);
       return true;
     },
 
@@ -126,7 +143,7 @@ export function createReviewHost(zotero: ZoteroData, owner: Window): ReviewHost 
         }
         return '';
       });
-      const note = new (zotero as NoteZotero).Item('note');
+      const note = new zotero.Item('note');
       note.libraryID = libraryID;
       note.setNote(html);
       if (collectionID !== undefined) note.addToCollection(collectionID);

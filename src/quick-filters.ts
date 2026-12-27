@@ -6,6 +6,8 @@ import { queryCatalog } from './query';
 const words = {
   quick: ['Quick filters', '快捷筛选'],
   pdf: ['Has PDF', '有 PDF'],
+  unread: ['Unread', '未开始阅读'],
+  reading: ['Reading', '阅读中'],
   notes: ['Has notes', '有笔记'],
   week: ['Added · 7 days', '近 7 天添加'],
   month: ['Added · 30 days', '近 30 天添加'],
@@ -17,7 +19,7 @@ const words = {
   none: ['No matching tags or options', '没有匹配的标签或选项'],
   invalid: ['Unavailable', '不可用'],
 } as const;
-const presets = ['pdf', 'notes', 'week', 'month', 'unfiled', 'high'] as const;
+const presets = ['pdf', 'unread', 'reading', 'notes', 'week', 'month', 'unfiled', 'high'] as const;
 const pinKey = (filter: Filter) => JSON.stringify([filter.column, filter.operator, filter.value]);
 const pinLabel = (filter: Filter) =>
   filter.column === 'tags'
@@ -94,6 +96,8 @@ export function createQuickFilters(doc: Document, options: QuickOptions) {
       if (!active.delete(key)) {
         if (key === 'week') active.delete('month');
         if (key === 'month') active.delete('week');
+        if (key === 'unread') active.delete('reading');
+        if (key === 'reading') active.delete('unread');
         active.add(key);
       }
       options.change();
@@ -211,14 +215,21 @@ export function createQuickFilters(doc: Document, options: QuickOptions) {
       ).rows;
     const unfiled = active.has('unfiled');
     const high = active.has('high');
-    if (!unfiled && !high) return rows;
+    const unread = active.has('unread');
+    const reading = active.has('reading');
+    if (!unfiled && !high && !unread && !reading) return rows;
     return rows.filter(
       (row) =>
         (!unfiled ||
           (!row.deleted &&
             !row.inPublications &&
             !(row.collectionIDs ?? row.collections)?.length)) &&
-        (!high || options.rating(row) >= 4),
+        (!high || options.rating(row) >= 4) &&
+        (!unread || (row.pdf && row.readingPage === undefined)) &&
+        (!reading ||
+          (row.pdf &&
+            row.readingPage !== undefined &&
+            (row.readingPages === undefined || row.readingPage < row.readingPages))),
     );
   }
   return {

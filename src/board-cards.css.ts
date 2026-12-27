@@ -2,14 +2,19 @@ export const boardCardsCSS = String.raw`
 .zb-workspace .zb-board-card-content {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.22em;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.22em 0.35em;
   line-height: 1.3;
 }
+.zb-workspace .zb-board-card-content > :not(.zb-board-card-title, .zb-board-card-locate) {
+  grid-column: 1 / -1;
+}
+.zb-workspace .zb-board-card:focus-visible { outline-offset: 0; }
 .zb-workspace .zb-board-card-title {
+  grid-area: 1 / 1;
   margin: 0;
   font: inherit;
-  font-weight: 600;
+  font-weight: 650;
   overflow: hidden;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -99,10 +104,9 @@ export const boardCardsCSS = String.raw`
   background: transparent;
 }
 .zb-workspace .zb-board-card-content .zb-board-card-locate {
-  position: absolute;
-  z-index: 1;
-  inset-block-start: 0;
-  inset-inline-end: 0;
+  grid-area: 1 / 2;
+  align-self: start;
+  justify-self: end;
   inline-size: auto;
   padding-inline: 0.38em;
   font-size: 0.86em;
@@ -118,7 +122,8 @@ export const boardCardsCSS = String.raw`
 .zb-workspace .zb-board-card-rating-tray {
   position: absolute;
   z-index: 1;
-  inset-block-start: 1.65em;
+  grid-row-start: 2;
+  inset-block-start: 0;
   inset-inline-end: 0;
   inline-size: max-content;
   max-inline-size: min(100%, 13em);

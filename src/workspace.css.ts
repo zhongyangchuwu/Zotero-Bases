@@ -14,18 +14,24 @@ export const workspaceCSS = String.raw`
   --zb-bg: var(--zb-native-background, var(--zb-light-bg));
   --zb-surface: var(--zb-native-surface, var(--zb-light-surface));
   --zb-text: var(--zb-native-text, var(--zb-light-text));
-  --zb-muted: var(--zb-native-muted, var(--zb-light-muted));
+  --zb-muted: color-mix(in srgb, var(--zb-native-muted, var(--zb-light-muted)) 76%, var(--zb-text));
   --zb-border: var(--zb-native-border, var(--zb-light-border));
-  --zb-accent: var(--zb-native-accent, var(--zb-light-accent));
-  --zb-link: light-dark(var(--zb-accent), #b8d4ff);
-  --zb-selected: var(--zb-native-selection, var(--zb-light-selected));
+  /* Keep the host hue without relying on its accent as small-text foreground. */
+  --zb-accent: color-mix(in srgb, var(--zb-native-accent, var(--zb-light-accent)) 36%, var(--zb-light-accent));
+  --zb-link: var(--zb-accent);
+  --zb-focus-ring: var(--zb-accent);
+  --zb-selected: color-mix(in srgb, var(--zb-native-selection, var(--zb-light-selected)) 72%, var(--zb-surface));
   --zb-warning: var(--zb-light-warning);
   --zb-warning-text: var(--zb-light-warning-text);
   --zb-warning-border: var(--zb-light-warning-border);
   --zb-danger: var(--zb-light-danger);
-  --zb-pill-bg: color-mix(in srgb, var(--zb-surface) 88%, var(--zb-text));
-  --zb-pill-border: color-mix(in srgb, var(--zb-surface) 78%, var(--zb-text));
-  --zb-row-hover: color-mix(in srgb, var(--zb-surface) 94%, var(--zb-text));
+  --zb-pill-bg: color-mix(in srgb, var(--zb-surface) 95%, var(--zb-text));
+  --zb-pill-border: color-mix(in srgb, var(--zb-surface) 84%, var(--zb-text));
+  --zb-badge-radius: 4px;
+  --zb-table-bg: var(--zb-bg);
+  --zb-table-header: color-mix(in srgb, var(--zb-surface) 82%, var(--zb-table-bg));
+  --zb-table-rule: color-mix(in srgb, var(--zb-border) 62%, var(--zb-table-bg));
+  --zb-row-hover: color-mix(in srgb, var(--zb-table-bg) 94%, var(--zb-text));
   --zb-floating-shadow: 0 2px 5px rgb(0 0 0 / 12%), 0 8px 20px rgb(0 0 0 / 16%);
   --zb-font-family: var(--zb-native-font-family, system-ui, sans-serif);
   --zb-font-size: var(--zb-native-font-size, 1rem);
@@ -51,9 +57,7 @@ export const workspaceCSS = String.raw`
     --zb-light-text: #eff0f4;
     --zb-light-muted: #b7b8c4;
     --zb-light-border: #4b4d59;
-    --zb-light-accent: #9abdff;
-    --zb-accent: color-mix(in srgb, var(--zb-native-accent, var(--zb-light-accent)) 55%, var(--zb-text));
-    --zb-muted: color-mix(in srgb, var(--zb-native-muted, var(--zb-light-muted)) 78%, var(--zb-text));
+    --zb-light-accent: #b7d4ff;
     --zb-light-selected: #283956;
     --zb-light-warning: #3c3113;
     --zb-light-warning-text: #ffe4a3;
@@ -73,10 +77,11 @@ export const workspaceCSS = String.raw`
   min-height: 2em;
   max-width: 100%;
 }
+.zb-workspace :is(input, textarea)::placeholder { color: var(--zb-muted); opacity: 1; }
 .zb-workspace button, .zb-workspace input[type='checkbox'] { cursor: pointer; }
 .zb-workspace :is(button, input, select, textarea):disabled { cursor: default; opacity: 0.6; }
 .zb-workspace :where(button, [role='tab']):hover:not(:disabled) { background: var(--zb-selected); }
-.zb-workspace :focus-visible { outline: 2px solid var(--zb-accent); outline-offset: 1px; }
+.zb-workspace :focus-visible { outline: 2px solid var(--zb-focus-ring); outline-offset: 1px; }
 .zb-workspace .zb-bar, .zb-workspace .zb-line, .zb-workspace .zb-tabs,
 .zb-workspace .zb-options {
   display: flex;
@@ -141,7 +146,7 @@ export const workspaceCSS = String.raw`
   white-space: nowrap;
 }
 .zb-workspace :is(.zb-top, .zb-toolbar) :is(.zb-tool, .zb-tool-icon):is(
-  :hover:not(:disabled), [aria-expanded='true']
+  :hover:not(:disabled), [aria-expanded='true'], [aria-pressed='true']
 ) { background: var(--zb-selected); }
 .zb-workspace .zb-tool[aria-expanded='true'] { border-color: var(--zb-accent); }
 .zb-workspace .zb-tool-badge {
@@ -149,7 +154,7 @@ export const workspaceCSS = String.raw`
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
   padding-inline: 0.3em;
-  border-radius: 4px;
+  border-radius: var(--zb-badge-radius);
   color: var(--zb-accent);
   background: var(--zb-selected);
 }
@@ -180,22 +185,17 @@ export const workspaceCSS = String.raw`
   align-items: center;
   gap: 0.25rem;
   margin-inline-start: auto;
-  flex: 1 1 13em;
-  min-width: min(100%, 13em);
+  flex: 1 1 12em;
+  min-width: min(100%, 11em);
   max-width: 19em;
 }
 .zb-workspace[data-compact-search] .zb-search {
-  position: absolute;
-  inset-block-start: 0;
-  min-width: 0;
-  inset-inline-end: 0;
-  z-index: 5;
-  width: min(19em, 100%);
-  padding: 0.35rem;
-  border: 1px solid var(--zb-border);
-  border-radius: 0.35rem;
-  background: var(--zb-surface);
-  box-shadow: var(--zb-floating-shadow);
+  flex: 1 1 9em;
+  min-width: min(100%, 9em);
+  max-width: none;
+}
+.zb-workspace[data-compact-search] .zb-toolbar:has(.zb-search:not([hidden])) .zb-scope {
+  max-inline-size: min(100%, 11em);
 }
 .zb-workspace .zb-search-toggle {
   position: relative;
@@ -322,21 +322,22 @@ export const workspaceCSS = String.raw`
   overflow-anchor: none;
   border: 1px solid var(--zb-border);
   border-radius: 0.35rem;
-  background: var(--zb-bg);
+  background: var(--zb-table-bg);
 }
 .zb-workspace table { table-layout: fixed; border-spacing: 0; min-width: 100%; }
 .zb-workspace th, .zb-workspace td {
   text-align: start;
   padding: 0.2em 0.55rem;
-  border-block-end: 1px solid var(--zb-border);
-  border-inline-end: 1px solid color-mix(in srgb, var(--zb-border) 55%, var(--zb-surface));
+  border-block-end: 1px solid var(--zb-table-rule);
+  border-inline-end: 1px solid color-mix(in srgb, var(--zb-table-rule) 65%, var(--zb-table-bg));
   vertical-align: middle;
 }
 .zb-workspace th {
   position: sticky;
   inset-block-start: 0;
   z-index: 3;
-  background: var(--zb-surface);
+  background: var(--zb-table-header);
+  border-block-end-color: var(--zb-border);
   padding-inline-end: 0.65rem;
 }
 .zb-workspace :is(th, td)[data-frozen] {
@@ -345,13 +346,13 @@ export const workspaceCSS = String.raw`
 }
 .zb-workspace td[data-frozen] {
   z-index: 2;
-  background: var(--zb-bg);
+  background: var(--zb-table-bg);
 }
 .zb-workspace tr:hover > td[data-frozen] {
-  background: linear-gradient(var(--zb-row-hover), var(--zb-row-hover)), var(--zb-bg);
+  background: var(--zb-row-hover);
 }
 .zb-workspace tr[data-selected='true'] > td[data-frozen] {
-  background: linear-gradient(var(--zb-selected), var(--zb-selected)), var(--zb-bg);
+  background: var(--zb-selected);
 }
 .zb-workspace th[data-frozen] { z-index: 4; }
 .zb-workspace [data-frozen-shadow] [data-frozen-end] {
@@ -478,7 +479,7 @@ export const workspaceCSS = String.raw`
 .zb-workspace .zb-virtual-spacer > td { padding: 0; border: 0; }
 .zb-workspace .zb-table-wrap:focus { outline: none; }
 .zb-workspace .zb-table-wrap:focus-within [data-active-cell] {
-  outline: 2px solid color-mix(in srgb, var(--zb-accent) 75%, var(--zb-text));
+  outline: 2px solid var(--zb-focus-ring);
   outline-offset: -2px;
 }
 .zb-workspace tbody tr[data-item-id] > td:has(> .zb-editor) {
@@ -558,36 +559,58 @@ export const workspaceCSS = String.raw`
 .zb-workspace .zb-url-edit svg { display: block; width: 1em; height: 1em; }
 .zb-workspace .zb-cell-url:is(:hover, :focus-within) .zb-url-edit:not(.zb-editor-opener) { visibility: visible; }
 .zb-workspace td.zb-cell-url:not([data-frozen]) { position: relative; }
+.zb-workspace td[data-column='title'] { padding-inline: 0.38em; }
 .zb-workspace td[data-column='title']:not([data-frozen]) { position: relative; }
+.zb-workspace .zb-title-layout {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 0.2em;
+}
+.zb-workspace .zb-title-layout > .zb-item-title {
+  flex: 1 1 0;
+  inline-size: auto;
+}
+.zb-workspace[data-density='wrap'] .zb-title-layout > .zb-item-title {
+  display: -webkit-box;
+  border-block-width: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
 .zb-workspace .zb-title-actions {
-  position: absolute;
-  inset-inline-end: 0.35em;
-  inset-block-start: 50%;
-  transform: translateY(-50%);
+  flex: none;
   display: flex;
   gap: 0.2em;
-  max-width: calc(100% - 0.7em);
-  padding: 0.15em;
-  background: var(--zb-surface);
-  border-radius: 4px;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 16%);
+  align-items: center;
   opacity: 0;
   pointer-events: none;
 }
 .zb-workspace tr:hover .zb-title-actions,
-.zb-workspace td[data-column='title']:focus-within .zb-title-actions {
+.zb-workspace td[data-column='title']:is(:focus-within, [data-active-cell]) .zb-title-actions {
   opacity: 1;
   pointer-events: auto;
 }
 .zb-workspace .zb-title-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.24em;
   min-height: 1.55em;
-  padding: 0.1em 0.35em;
+  padding: 0.1em 0.25em;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--zb-badge-radius);
   background: transparent;
   color: var(--zb-muted);
   white-space: nowrap;
   font-size: 0.95em;
+}
+.zb-workspace .zb-title-action:focus-visible { outline-offset: -1px; }
+@container (inline-size < 18em) {
+  .zb-workspace .zb-title-action { inline-size: 1.45em; padding-inline: 0; }
+  .zb-workspace .zb-title-action-label { display: none; }
+}
+@container (inline-size < 5.5em) {
+  .zb-workspace .zb-title-action:not(:last-child) { display: none; }
 }
 .zb-workspace .zb-cell-number, .zb-workspace .zb-cell-number > button {
   text-align: end;
@@ -641,6 +664,7 @@ export const workspaceCSS = String.raw`
   overflow: hidden;
 }
 .zb-workspace[data-density='wrap'] .zb-cell-pills { flex-wrap: wrap; }
+.zb-workspace[data-density='wrap'] td[data-column='tags'] .zb-cell-pills { flex-wrap: nowrap; }
 .zb-workspace .zb-cell-pill, .zb-workspace .zb-type-badge {
   display: inline-block;
   max-width: 100%;
@@ -648,7 +672,7 @@ export const workspaceCSS = String.raw`
   text-overflow: ellipsis;
   vertical-align: middle;
   border: 1px solid var(--zb-pill-border);
-  border-radius: 4px;
+  border-radius: var(--zb-badge-radius);
   background: var(--zb-pill-bg);
   color: var(--zb-text);
   padding: 0 0.38em;
@@ -688,7 +712,7 @@ export const workspaceCSS = String.raw`
 .zb-workspace [data-column='tags'] .zb-cell-pill:not(.zb-cell-pill-more),
 .zb-workspace .zb-cell-pill[data-tone], .zb-workspace .zb-type-badge {
   --zb-pill-accent: var(--zb-native-tag-color, var(--zb-choice-tone, var(--zb-muted)));
-  background: color-mix(in srgb, var(--zb-surface) 89%, var(--zb-pill-accent));
+  background: color-mix(in srgb, var(--zb-surface) 93%, var(--zb-pill-accent));
   border-color: color-mix(in srgb, var(--zb-border) 70%, var(--zb-pill-accent));
   color: var(--zb-text);
 }
@@ -737,7 +761,14 @@ export const workspaceCSS = String.raw`
 .zb-workspace .zb-calendar-day { padding-inline: 0.1em; border-color: transparent; background: transparent; }
 .zb-workspace .zb-calendar-day[aria-current='date'] { border-color: var(--zb-border); }
 .zb-workspace .zb-calendar-day[aria-pressed='true'] { border-color: var(--zb-accent); }
-.zb-workspace .zb-empty { color: var(--zb-muted); padding: 0.7rem; }
+.zb-workspace .zb-empty { color: var(--zb-muted); padding: 0.75em; }
+.zb-workspace .zb-table-wrap > .zb-empty {
+  inline-size: min(100%, 40ch);
+  margin-inline: auto;
+  padding: 2em 0.85em;
+  text-align: center;
+  text-wrap: pretty;
+}
 .zb-workspace .zb-table-status {
   display: flex;
   justify-content: space-between;
@@ -755,6 +786,7 @@ export const workspaceCSS = String.raw`
   --zb-border: light-dark(#cbd5e1, #46556b);
   --zb-accent: light-dark(#174e9e, #a9cdff);
   --zb-selected: light-dark(#e1ecff, #253e60);
+  --zb-badge-radius: 0;
 }
 .zb-workspace[data-appearance='terminal'] :is(
   button, input, select, textarea,
@@ -762,7 +794,6 @@ export const workspaceCSS = String.raw`
 ) {
   border-radius: 0;
 }
-.zb-workspace[data-appearance='terminal'][data-compact-search] .zb-search { border-radius: 0; }
 .zb-workspace[data-appearance='terminal'] :where(
   .zb-table-status, .zb-status, .zb-cell-date, .zb-cell-monospace,
   .zb-cell-number, .zb-cell-number > button
@@ -775,6 +806,16 @@ export const workspaceCSS = String.raw`
 
 .zb-workspace[data-appearance='modern'] {
   padding-inline: 1rem;
+  --zb-bg: light-dark(#f5f7fb, #191d25);
+  --zb-surface: light-dark(#fcfdff, #222833);
+  --zb-text: light-dark(#242c3b, #eff3fb);
+  --zb-muted: light-dark(#525e71, #b8c4d7);
+  --zb-border: light-dark(#d3dbe7, #454e61);
+  --zb-accent: light-dark(#26569a, #b4d1ff);
+  --zb-selected: light-dark(#e5eefc, #303f59);
+  --zb-badge-radius: 0.43em;
+  --zb-table-bg: var(--zb-surface);
+  --zb-table-header: color-mix(in srgb, var(--zb-surface) 55%, var(--zb-bg));
   gap: 0.7rem;
 }
 .zb-workspace[data-appearance='modern'] :where(.zb-top, .zb-toolbar, .zb-tabs) {
@@ -786,8 +827,7 @@ export const workspaceCSS = String.raw`
 ) {
   border-radius: 0.55rem;
 }
-.zb-workspace[data-appearance='modern'] :where(.zb-pane, .zb-table-wrap, .zb-editor),
-.zb-workspace[data-appearance='modern'][data-compact-search] .zb-search {
+.zb-workspace[data-appearance='modern'] :where(.zb-pane, .zb-table-wrap, .zb-editor) {
   border-radius: 0.75rem;
 }
 `;

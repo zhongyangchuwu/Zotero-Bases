@@ -1024,7 +1024,9 @@ export function createInspector(
           details?.section === 'info'
             ? (details.fields.find(({ key }) => key === 'title')?.value ?? row.title)
             : row.title;
-        heading.textContent = title || t('untitled');
+        const headingText = title || t('untitled');
+        heading.textContent = headingText;
+        heading.title = headingText;
         subtitle.textContent =
           details?.section === 'info'
             ? (details.types.find(({ id }) => id === details.type)?.label ?? row.type)

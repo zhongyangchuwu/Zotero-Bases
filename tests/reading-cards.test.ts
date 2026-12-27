@@ -136,9 +136,80 @@ function key(node: Element, name: string, modifiers: KeyboardEventInit = {}) {
   );
 }
 
+it.each(['digest', 'gallery'] as const)('keeps the full citation on hover in %s', (layout) => {
+  const creators = [
+    'Mira Rivera',
+    ...Array.from({ length: 26 }, (_, i) => `Coauthor ${i + 1}`),
+    'Adrian Ito',
+  ].join('; ');
+  const title = `跨尺度实地观察 ${'Field research observations '.repeat(12)} DOI:10.2468/results`;
+  const f = fixture([article(1, { title, creators })]);
+  f.render({ view: { ...f.model.view, layout } });
+  const card = f.item(1);
+  const byline = get(card, layout === 'gallery' ? '.zb-reading-about' : '.zb-reading-authors');
+  expect(byline.textContent).toContain('Mira Rivera et al. (+27)');
+  expect(byline.textContent).not.toContain('Adrian Ito');
+  expect(byline.title).toContain(creators);
+  expect(get(card, '.zb-reading-title').title).toBe(title);
+});
+
+it('distinguishes empty results from a loading or populated reading view', () => {
+  const f = fixture([]);
+  const emptyMessage = 'No matching papers.';
+  f.render({ emptyMessage, loading: true });
+  const message = get(f.root, '[role=status]');
+  expect(message.textContent).toBe('Loading items…');
+  f.render({ emptyMessage });
+  expect(message.hidden).toBe(false);
+  expect(message.textContent).toBe(emptyMessage);
+  f.render({ rows: [article(1)], emptyMessage });
+  expect(message.hidden).toBe(true);
+  expect(message.textContent).toBe('');
+});
+
 describe('digest cards', () => {
+  it('keeps the digest progress overlay current as cards are reused or hidden', () => {
+    const reading = article(1, {
+      pdf: true,
+      readingPage: 9,
+      readingPages: 14,
+      readingProgress: '64.285714',
+    });
+    const textOnly = article(2);
+    const f = fixture([reading, textOnly]);
+    const selector = '.zb-reading-progress';
+    const columns = ['title', 'readingProgress'] as const;
+    f.render({ columns });
+    const card = f.item(1);
+    expect(get(card, selector).title).toBe('Page 9/14 · 64%');
+    expect(f.item(2).querySelector(selector)).toBeNull();
+    expect(get(card, selector).hasAttribute('data-started')).toBe(true);
+
+    f.render({ columns, view: { ...f.model.view, hideReadingProgress: true } });
+    expect(card.querySelector(selector)).toBeNull();
+    f.render({ columns });
+    expect(get(card, selector).title).toBe('Page 9/14 · 64%');
+
+    const unknown = article(1, { pdf: true, readingPage: 10, readingProgress: '' });
+    f.render({ rows: [unknown, textOnly], columns });
+    const bar = get(card, selector);
+    expect(bar.title).toBe('Page 10 · Total pages unknown');
+    expect(bar.hasAttribute('data-started')).toBe(false);
+    expect(bar.style.getPropertyValue('--zb-reading-percent')).toBe('');
+    const field = get(card, '[data-column="readingProgress"]');
+    expect(field.title).toContain('Page 10 · Total pages unknown');
+    expect(field.textContent).toContain('—');
+
+    f.render({ rows: [article(1), textOnly], columns });
+    expect(card.querySelector(selector)).toBeNull();
+    f.render({ view: { ...f.model.view, layout: 'gallery' } });
+    expect(f.item(1).querySelector(selector)).toBeNull();
+  });
+
   it('shows citation details, safe expandable abstracts, colored tags and visible fields', () => {
-    const abstract = '<img src=x onerror=alert(1)> A literal abstract.\nAnother paragraph.';
+    const abstract =
+      '<img src=x onerror=alert(1)> A literal abstract.\n' +
+      'Another paragraph.\n'.repeat(30).trim();
     const row = article(1, {
       abstract,
       tags: ['Native', 'topic/calculation'],
@@ -161,10 +232,12 @@ describe('digest cards', () => {
     const abstractButton = get<HTMLButtonElement>(card, cardAction('abstract'));
     expect(abstractButton.getAttribute('aria-expanded')).toBe('false');
     expect(get(card, '.zb-reading-abstract').textContent).toBe(abstract);
+    expect(get(card, '.zb-reading-abstract').title).toBe(abstract);
     expect(card.querySelector('img')).toBeNull();
     abstractButton.focus();
     abstractButton.click();
     expect(abstractButton.getAttribute('aria-expanded')).toBe('true');
+    expect(get(card, '.zb-reading-abstract-expanded').textContent).toBe(abstract);
     expect(document.activeElement).toBe(abstractButton);
     abstractButton.click();
     expect(abstractButton.getAttribute('aria-expanded')).toBe('false');
@@ -179,6 +252,17 @@ describe('digest cards', () => {
     f.render({ properties, columns, view: { ...f.model.view, hideAbstracts: true } });
     expect(card.querySelector(cardAction('abstract'))).toBeNull();
     expect(card.textContent).not.toContain('A literal abstract');
+  });
+
+  it('keeps a large digest tag list reachable from an exact overflow count', () => {
+    const tags = Array.from({ length: 15 }, (_, i) => `Long tag · 标签 ${i + 1}`);
+    const f = fixture([article(1, { tags })]);
+    f.render();
+    const strip = get(f.item(1), '[data-column=tags] .zb-cell-pills');
+    const overflow = get(strip, '.zb-cell-pill-more');
+    expect(overflow.hidden).toBe(false);
+    expect(overflow.textContent).toBe('+13');
+    expect(overflow.title).toBe(tags.join('; '));
   });
 
   it('calls row actions without swallowing inspector keys or typing on controls', () => {
@@ -258,7 +342,7 @@ describe('gallery cards', () => {
     const smallColumns = small.childElementCount;
     expect(f.root.dataset.layout).toBe('gallery');
     expect(f.root.getAttribute('aria-label')).toBe('画廊');
-    expect(f.item(1).textContent).not.toContain('Grace Hopper');
+    expect(get(f.item(1), '.zb-reading-about').title).toBe('2025 · Ada Lovelace; Grace Hopper');
     expect(get(f.item(1), '.zb-reading-cover-title').textContent).toBe('Paper 1');
     f.render({ view: { ...view, gallerySize: 'M' } });
     const mediumColumns = f.item(1).parentElement!.childElementCount;
@@ -315,14 +399,20 @@ describe('gallery cards', () => {
     const thumbnail = vi.fn(async () => {
       throw new Error('PDF unavailable');
     });
-    const f = fixture([article(1, { pdf: true, pdfID: 101 }), article(2)], { thumbnail });
+    const f = fixture(
+      [article(1, { pdf: true, pdfID: 101 }), article(2, { creators: '', year: '' })],
+      { thumbnail, language: 'zh-CN' },
+    );
     f.render({ view: { ...f.model.view, layout: 'gallery' } });
     await Promise.resolve();
     expect(thumbnail.mock.calls).toHaveLength(1);
     expect(f.root.querySelector('img')).toBeNull();
     expect(get(f.item(1), '.zb-reading-cover-title').textContent).toBe('Paper 1');
+    expect(f.item(1).querySelector('.zb-reading-cover-status')).toBeNull();
     expect(f.item(2).querySelector(cardAction('open'))).toBeNull();
     expect(get(f.item(2), '.zb-reading-cover-title').textContent).toBe('Paper 2');
+    expect(get(f.item(2), '.zb-reading-cover-status').textContent).toBe('无 PDF');
+    expect(get(f.item(2), '.zb-reading-about').textContent).toBe('');
   });
 
   it('keeps a visible citation during a resize that repacks grid rows', async () => {

@@ -1,5 +1,6 @@
 import type { InspectorHost } from './inspector-native';
 import type { NeoBridge } from './neo';
+import type { TriageStore } from './triage';
 
 export type PropertyType =
   | 'text'
@@ -124,6 +125,13 @@ export const NATIVE_COLUMN_DEFINITIONS = [
   }),
   nativeColumn('lastRead', 'common', 'date', 'calendar', 118, ['Last Read', '最后阅读时间'], {
     grouping: 'month',
+  }),
+  nativeColumn('readingProgress', 'common', 'number', 'book', 160, [
+    'Reading progress',
+    '阅读进度',
+  ]),
+  nativeColumn('annotationsCount', 'common', 'number', 'notes', 136, ['Annotations', '批注数'], {
+    grouping: 'value',
   }),
   nativeColumn('notesCount', 'common', 'number', 'notes', 152, ['Notes', '笔记数'], {
     grouping: 'value',
@@ -267,6 +275,7 @@ export interface View {
   readonly layout?: ViewLayout;
   readonly board?: BoardSettings;
   readonly hideAbstracts?: boolean;
+  readonly hideReadingProgress?: boolean;
   readonly gallerySize?: GallerySize;
 }
 
@@ -300,6 +309,8 @@ export interface Row
   readonly itemKey?: string;
   readonly abstract?: string;
   readonly pdfID?: number;
+  readonly readingPage?: number;
+  readonly readingPages?: number;
   readonly libraryID?: number;
   readonly collectionIDs?: readonly number[];
   readonly inPublications?: boolean;
@@ -400,6 +411,7 @@ export interface LifecycleHost {
 
 /** All DOM is created in the owning document; raw Zotero objects remain in the host. */
 export interface WorkspaceHost {
+  readonly triage?: TriageStore;
   readonly inspector?: InspectorHost;
   readonly lifecycle?: LifecycleHost;
   readonly neo?: NeoBridge;

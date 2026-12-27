@@ -28,6 +28,7 @@ import {
 } from '../src/global-preferences';
 import type { NeoSource } from '../src/neo';
 import { registerNeoWorkspace } from '../src/neo-workspace';
+import { createTriageStore } from '../src/triage';
 import { mountWorkspace } from '../src/workspace';
 import { installNeoObservers, neoWorkspaceHost } from './neo-host-fixture';
 import { preferences } from './settings-fixture';
@@ -104,6 +105,7 @@ function fixture(
     for (const handler of handlers) handler(kind);
   };
   const host = {
+    triage: createTriageStore(prefs),
     settings: () => settings,
     scopes: () => [
       { id: 'personal', label: 'My Library' },
@@ -335,6 +337,229 @@ async function scrollGrid(viewport: HTMLElement, top: number): Promise<void> {
 }
 
 describe('Zotero Bases workspace', () => {
+  it('keeps the same paper through command-driven layout changes and repeated j/k navigation', async () => {
+    const rows = Array.from({ length: 85 }, (_, i) => ({
+      ...sample,
+      id: i + 1,
+      title: `Study ${i + 1}`,
+      extra: 'Impact: 3',
+    }));
+    const { host } = fixture(
+      rows,
+      { ...defaultView, columns: ['title'], sorts: [] },
+      researchProperties,
+    );
+    const { root } = attach(host);
+    await settle();
+    await scrollGrid(get(root, '.zb-table-wrap'), 20000);
+    cell(root, 'title', 82).focus();
+    for (const name of ['board', 'digest', 'gallery', 'table']) {
+      focusedKey('k', { ctrlKey: true });
+      type(get(root, '.zb-command-input'), name);
+      focusedKey('Enter');
+      await settle();
+      const focusedID = () =>
+        document.activeElement?.closest<HTMLElement>('[data-item-id]')?.dataset.itemId;
+      expect(active(host).layout).toBe(name);
+      expect(focusedID()).toBe('82');
+      if (name !== 'gallery') {
+        expect(focusedKey('j', { repeat: true })).toBe(false);
+        expect(focusedID()).toBe('83');
+        expect(focusedKey('k', { repeat: true })).toBe(false);
+        expect(focusedID()).toBe('82');
+      }
+    }
+  });
+
+  it('returns both pickers to the queue and restores the last card on undo without losing focus', async () => {
+    const { root } = attach(fixture().host);
+    await settle();
+    click(root, 'Start triage queue');
+    await settle();
+    const card = () => get(root, '.zb-reading-card');
+    expect(document.activeElement).toBe(card());
+    for (const key of ['m', 't']) {
+      focusedKey(key);
+      expect(document.activeElement).toBe(get(root, '.zb-triage-picker input'));
+      focusedKey('Escape');
+      expect(document.activeElement).toBe(get(root, '.zb-triage-actions'));
+    }
+    focusedKey('k');
+    expect(get(root, '.zb-triage-complete').contains(document.activeElement)).toBe(true);
+    expect(get(root, '.zb-triage-complete').textContent).toContain('1 processed');
+    focusedKey('z');
+    await settle();
+    expect(document.activeElement).toBe(card());
+  });
+
+  it.each(['table', 'board', 'digest', 'gallery'] as const)(
+    'triages the pending search and quick filters in %s without saving a temporary view',
+    async (layout) => {
+      const rows = [
+        { ...sample, title: 'Study B', extra: 'Citation Key: untouched' },
+        { ...sample, id: 2, title: 'Study A' },
+        { ...sample, id: 3, title: 'Study C', pdf: false },
+        { ...sample, id: 4, title: 'Elsewhere' },
+      ];
+      const view = { ...defaultView, columns: ['title'] as const, layout };
+      const { host } = fixture(rows, view, []);
+      const { root } = attach(host);
+      await settle();
+      click(root, 'Has PDF');
+      type(get(root, '.zb-search input'), 'Study');
+      click(root, 'Start triage queue');
+      await settle();
+      const current = () => get(root, '.zb-reading-card').dataset.itemId;
+      expect(current()).toBe('2');
+      expect(get(root, '.zb-triage-bar').textContent).toContain('1/2');
+      expect(focusedKey('k')).toBe(false);
+      expect(current()).toBe('1');
+      expect(focusedKey('ArrowLeft')).toBe(false);
+      expect(current()).toBe('2');
+      focusedKey('ArrowRight');
+      expect(current()).toBe('1');
+      click(root, 'Pause and exit');
+      await settle();
+      expect(get(root, '.zb-workspace').dataset.layout).toBe(layout);
+      expect(get<HTMLInputElement>(root, '.zb-search input').value).toBe('Study');
+      expect(get(root, '[data-quick="pdf"]').getAttribute('aria-pressed')).toBe('true');
+      expect(get(root, '[data-action="triage"]').textContent).toBe('Resume triage (2/2)');
+      expect(host.settings()).toEqual({ views: [view], active: view.id, properties: [] });
+      expect(host.change).not.toHaveBeenCalled();
+      expect(host.setProperty).not.toHaveBeenCalled();
+      expect(host.bulk).not.toHaveBeenCalled();
+    },
+  );
+
+  it('resumes the snapshot through Ctrl+K, preserving the original item through reordering and ID reuse', async () => {
+    const rows = ['A', 'B', 'C', 'D'].map((itemKey, i) => ({
+      ...sample,
+      itemKey,
+      libraryID: 1,
+      id: i + 1,
+      title: itemKey,
+    }));
+    const { host, setRows } = fixture(rows);
+    const mounted = attach(host);
+    await settle();
+    const surface = get(mounted.root, '.zb-workspace');
+    surface.focus();
+    key(surface, 'k', { ctrlKey: true });
+    type(get(mounted.root, '.zb-command-input'), 'triage');
+    focusedKey('Enter');
+    await settle();
+    focusedKey('s');
+    expect(get(mounted.root, '.zb-reading-card').dataset.itemId).toBe('2');
+    mounted.teardown();
+    setRows([
+      rows[3]!,
+      { ...rows[1]!, id: 8, title: 'Changed' },
+      rows[0]!,
+      { ...rows[2]!, itemKey: 'different' },
+    ]);
+    const { root } = attach(host, { language: 'zh-CN' });
+    await settle();
+    const second = get(root, '.zb-workspace');
+    second.focus();
+    key(second, 'k', { ctrlKey: true });
+    expect(get(root, '[data-command="triage"]').textContent).toContain('继续分诊 (2/4)');
+    type(get(root, '.zb-command-input'), '分诊');
+    focusedKey('Enter');
+    await settle();
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('8');
+    expect(get(root, '.zb-triage-counts').textContent).toContain('跳过 1');
+    focusedKey('k');
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('4');
+    expect(get(root, '.zb-triage-bar').textContent).toContain('4/4');
+    setRows([rows[0]!, rows[1]!]);
+    await settle();
+    expect(get(root, '.zb-triage-complete').hidden).toBe(false);
+    click(root, '回看跳过条目');
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('1');
+    focusedKey('k');
+    expect(get(root, '.zb-triage-counts').textContent).toContain('跳过 0');
+    click(root, '重置队列');
+    await settle();
+    expect(get(root, '[data-action="triage"]').textContent).toBe('开始分诊队列');
+    expect(host.triage.read()).toBeUndefined();
+  });
+
+  it('keeps triage keys out of editors, popovers, IME, autorepeat and Neo-owned bindings', async () => {
+    const { host } = fixture([sample, { ...sample, id: 2, title: 'Beta' }]);
+    const dispatch = vi.fn((event: KeyboardEvent) => event.key === 'x');
+    const dispose = vi.fn();
+    const { root, teardown } = attach(host, {
+      language: 'en',
+      neoCommands: { attach: () => ({ dispatch, dispose }), dispose: vi.fn() },
+    });
+    await settle();
+    click(root, 'Start triage queue');
+    await settle();
+    const surface = get(root, '.zb-workspace');
+    for (const options of [
+      { repeat: true },
+      { isComposing: true },
+      { shiftKey: true },
+      { altKey: true },
+    ])
+      expect(key(surface, 'k', options)).toBe(true);
+    expect(key(surface, 'x')).toBe(false);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ key: 'x' }));
+    key(surface, 'k', { ctrlKey: true });
+    const field = get(root, '.zb-command-input');
+    expect(key(field, 's')).toBe(true);
+    expect(key(field, 'ArrowLeft')).toBe(true);
+    key(field, 'Escape');
+    const input = get(root, '.zb-search input');
+    input.focus();
+    expect(key(input, 'k')).toBe(true);
+    expect(key(surface, 's')).toBe(true);
+    surface.focus();
+    key(surface, 'o');
+    expect(host.openItem).toHaveBeenCalledWith(1, true);
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('1');
+    focusedKey('s');
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('2');
+    teardown();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('toggles the PDF microbar per view without changing the computed reading columns', async () => {
+    const row = {
+      ...sample,
+      readingProgress: '25',
+      readingPage: 1,
+      readingPages: 4,
+      annotationsCount: '12',
+    };
+    const { host } = fixture(
+      [row],
+      { ...defaultView, columns: ['title', 'readingProgress', 'annotationsCount'] },
+      [],
+    );
+    const { root } = attach(host);
+    await settle();
+    expect(get(cell(root, 'title'), '.zb-reading-progress').title).toBe('Page 1/4 · 25%');
+    openTool(root, 'Columns');
+    get(root, '[data-action="reading-progress"]').click();
+    await settle();
+    expect(active(host).hideReadingProgress).toBe(true);
+    expect(cell(root, 'title').querySelector('.zb-reading-progress')).toBeNull();
+    expect(cell(root, 'readingProgress').textContent).toBe('25%');
+    expect(cell(root, 'annotationsCount').textContent).toBe('12');
+    expect(cell(root, 'readingProgress').querySelector('input,button')).toBeNull();
+    focusedKey('Escape');
+    openTool(root, 'View actions');
+    click(root, 'Switch to digest view');
+    await settle();
+    expect(root.querySelector('.zb-reading-card .zb-reading-progress')).toBeNull();
+    openTool(root, 'Columns');
+    get(root, '[data-action="reading-progress"]').click();
+    await settle();
+    expect(get(root, '.zb-reading-card .zb-reading-progress').title).toBe('Page 1/4 · 25%');
+    expect(host.setProperty).not.toHaveBeenCalled();
+  });
+
   it('keeps quick constraints temporary, even when saved root filters match either condition', async () => {
     const view: View = {
       ...defaultView,
@@ -608,7 +833,7 @@ describe('Zotero Bases workspace', () => {
     }
   });
 
-  it('exports filtered and sorted rows, not just the mounted viewport or checked rows', async () => {
+  it('exports the checked subset or the full sorted result including unmounted rows', async () => {
     const rows = Array.from({ length: 130 }, (_, index) => ({
       ...sample,
       id: index + 1,
@@ -627,12 +852,36 @@ describe('Zotero Bases workspace', () => {
     rowSelection(root, 130).click();
     click(root, 'Export view');
     click(root, 'Copy Markdown');
-    const output = copy.mock.calls[0]![0] as string;
+    const selected = copy.mock.calls[0]![0] as string;
+    expect(selected).toContain('Paper 130');
+    expect(selected.match(/Paper \d+/g)).toHaveLength(1);
+    const scope = get<HTMLSelectElement>(root, '[data-export="scope"]');
+    scope.value = 'all';
+    scope.dispatchEvent(new Event('change', { bubbles: true }));
+    click(root, 'Copy Markdown');
+    const output = copy.mock.calls[1]![0] as string;
     expect(output).toContain('| Year | Title |');
     expect(output.indexOf('Paper 130')).toBeLessThan(output.indexOf('Paper 001'));
     expect(output).not.toContain('Paper 002');
     expect(output.match(/Paper \d+/g)).toHaveLength(129);
     expect(output).not.toContain(sample.creators);
+  });
+
+  it('returns a Ctrl+K matrix export to its original item on Escape', async () => {
+    const { host } = fixture();
+    const { root } = attach(host);
+    await settle();
+    const origin = cell(root, 'title');
+    origin.focus();
+    expect(key(origin, 'k', { ctrlKey: true })).toBe(false);
+    const search = get<HTMLInputElement>(root, '.zb-command-input');
+    type(search, 'typst');
+    key(search, 'Enter');
+    const format = get<HTMLSelectElement>(root, '[data-export="format"]');
+    expect(document.activeElement).toBe(format);
+    expect(key(format, 'Escape')).toBe(false);
+    expect(root.querySelector('.zb-review-menu')).toBeNull();
+    expect(document.activeElement).toBe(origin);
   });
 
   it('writes view controls immediately and keeps a focused filter input through settings notifications', async () => {
@@ -823,7 +1072,7 @@ describe('Zotero Bases workspace', () => {
     expect(focusedKey('Escape')).toBe(false);
     expect(document.activeElement).toBe(board);
     expect(focusedKey('Escape')).toBe(false);
-    expect(board.contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(get(root, 'button[title="View actions"]'));
   });
 
   it('keeps the header Columns popover anchored through order, visibility, and default resets', async () => {
@@ -1612,7 +1861,7 @@ describe('Zotero Bases workspace', () => {
     const main = attach(fixture(rows, view).host, { language: 'en', global, popOut: () => {} });
     const floating = attach(fixture(rows, view).host, { language: 'en', global });
     await settle();
-    expect(cell(main.root, 'creators', 2).textContent).toBe('Ada Lovelace et al.');
+    expect(cell(main.root, 'creators', 2).textContent).toBe('Ada Lovelace et al. (+2)');
     global.set('authorFormat', 'singleLine');
     for (const { root } of [main, floating]) {
       expect(cell(root, 'creators', 2).textContent).toBe(creators);
@@ -2022,7 +2271,6 @@ describe('Zotero Bases workspace', () => {
     focusedKey('Enter');
     expect(host.openItem).toHaveBeenLastCalledWith(1, false);
     const title = cell(root, 'title');
-    const table = get(root, '.zb-table-wrap');
     rowSelection(root, 1).click();
     title.focus();
     expect(focusedKey('Escape', { repeat: true })).toBe(true);
@@ -2032,7 +2280,7 @@ describe('Zotero Bases workspace', () => {
     expect(rowSelection(root, 1).checked).toBe(false);
     expect(document.activeElement).toBe(title);
     expect(focusedKey('Escape')).toBe(false);
-    expect(table.contains(document.activeElement)).toBe(false);
+    expect(document.activeElement).toBe(get(root, 'button[title="View actions"]'));
   });
 
   it('saves a draft exactly once on eviction and restores the active cell and selection on return', async () => {
@@ -2576,6 +2824,113 @@ describe('native library workspace', () => {
     await settle();
     return { ...state, host, ...screen };
   }
+
+  it('keeps the inspector on the queue item and reverses exactly the native tag and collection changes', async () => {
+    const { root, host } = await mount(view, [
+      { ...first, collectionIDs: [10, 11] },
+      second,
+      locked,
+    ]);
+    const current = () =>
+      get<HTMLInputElement>(root, '.zb-inspector input[data-field="title"]').value;
+    click(root, 'Start triage queue');
+    await settle();
+    expect(current()).toBe('Alpha 1');
+    const title = get(root, '.zb-inspector input[data-field="title"]');
+    title.focus();
+    expect(key(title, 'x')).toBe(true);
+    expect(host.lifecycle.trash).not.toHaveBeenCalled();
+    get(root, '.zb-workspace').focus();
+    focusedKey('m');
+    const picker = get<HTMLInputElement>(root, '.zb-triage-picker input');
+    type(picker, 'Reviewed');
+    key(picker, 'Enter');
+    await vi.waitFor(() => expect(current()).toBe('Beta'));
+    expect((await host.load('all')).rows[0]!.collectionIDs).toEqual([11]);
+    focusedKey('z');
+    await vi.waitFor(() => expect(current()).toBe('Alpha 1'));
+    expect((await host.load('all')).rows[0]!.collectionIDs).toEqual([11, 10]);
+    focusedKey('k');
+    focusedKey('t');
+    type(get(root, '.zb-triage-picker input'), 'New tag');
+    focusedKey('Enter');
+    await vi.waitFor(() => expect(get(root, '.zb-reading-card').dataset.itemId).toBe('3'));
+    expect((await host.load('all')).rows[1]!.tags).toContain('New tag');
+    focusedKey('x');
+    expect(host.lifecycle.trash).not.toHaveBeenCalled();
+    focusedKey('z');
+    await vi.waitFor(() => expect(current()).toBe('Beta'));
+    expect((await host.load('all')).rows[1]!.tags).toEqual(second.tags);
+    expect(host.setProperty).not.toHaveBeenCalled();
+    click(root, 'Pause and exit');
+    expect(get(root, '.zb-inspector-toggle').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('undoes a trash decision after closing the page without restoring a different item', async () => {
+    const original = { ...first, itemKey: 'SCREEN01' };
+    const { root, host, teardown } = await mount(view, [original, second]);
+    click(root, 'Start triage queue');
+    await settle();
+    focusedKey('x');
+    await vi.waitFor(() => expect(get(root, '.zb-reading-card').dataset.itemId).toBe('2'));
+    expect(host.lifecycle.trash).toHaveBeenCalledWith([original.id]);
+    teardown();
+    let restored = false;
+    const moved = { ...original, id: 44 };
+    const other = { ...original, deleted: true, itemKey: 'UNRELATED' };
+    host.load.mockImplementation(async (scope) => ({
+      rows:
+        scope === trash.id
+          ? [other, { ...moved, deleted: true }]
+          : restored
+            ? [moved, second]
+            : [second],
+      navigation,
+      tags: new Set(),
+      collections: new Set(),
+    }));
+    host.lifecycle.restore.mockImplementation(async () => {
+      restored = true;
+      return { changed: 1, skipped: 0, readOnly: 0 };
+    });
+    const reopened = attach(host);
+    await settle();
+    click(reopened.root, 'Resume triage (2/2)');
+    await settle();
+    focusedKey('z');
+    await vi.waitFor(() =>
+      expect(get(reopened.root, '.zb-reading-card').dataset.itemId).toBe('44'),
+    );
+    expect(host.lifecycle.restore).toHaveBeenCalledWith([44], trash);
+    expect(get(reopened.root, '.zb-triage-counts').textContent).toBe('0 processed · 0 skipped');
+    expect(host.lifecycle.erase).not.toHaveBeenCalled();
+  });
+
+  it('keeps the cursor on a rejected native edit and never removes a pre-existing tag on undo', async () => {
+    const { root, host } = await mount();
+    click(root, 'Start triage queue');
+    await settle();
+    const tag = () => {
+      focusedKey('t');
+      type(get(root, '.zb-triage-picker input'), 'reading');
+      focusedKey('Enter');
+    };
+    host.bulk.mockResolvedValueOnce({ changed: 0, skipped: 1, readOnly: 1 });
+    tag();
+    await vi.waitFor(() =>
+      expect(get(root, '.zb-triage-feedback[role="status"]').textContent).toMatch(
+        /Could not complete/,
+      ),
+    );
+    expect(get(root, '.zb-reading-card').dataset.itemId).toBe('1');
+    expect(document.activeElement).toBe(get(root, '.zb-reading-card'));
+    expect(get<HTMLButtonElement>(root, '[data-triage="undo"]').disabled).toBe(true);
+    tag();
+    await vi.waitFor(() => expect(get(root, '.zb-reading-card').dataset.itemId).toBe('2'));
+    focusedKey('z');
+    await vi.waitFor(() => expect(get(root, '.zb-reading-card').dataset.itemId).toBe('1'));
+    expect((await host.load('all')).rows[0]!.tags).toEqual(['reading']);
+  });
 
   function menu(anchor: HTMLElement) {
     anchor.dispatchEvent(

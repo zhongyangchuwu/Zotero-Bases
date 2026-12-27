@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { LibraryScope, Row } from '../src/contracts';
-import type { NativeCollection, NativeLibrary, ZoteroData } from '../src/data';
+import type { NativeCollection, NativeLibrary } from '../src/data';
 import type { ReviewData } from '../src/review-export';
-import { createReviewHost } from '../src/review-native';
+import { createReviewHost, type ReviewZotero } from '../src/review-native';
 
 const personal = {
   libraryID: 3,
@@ -148,7 +148,7 @@ function fixture() {
           : Promise.resolve(false),
     },
     Item: Note,
-  } as unknown as ZoteroData;
+  } as unknown as ReviewZotero;
   const owner = {
     ChromeUtils: { importESModule: () => ({ FilePicker }) },
     IOUtils: {
@@ -237,7 +237,7 @@ describe('native review host', () => {
   it('writes the accepted export to the picker path and leaves it untouched on cancellation', async () => {
     const { host, dialog, writes } = fixture();
     dialog.result = 1;
-    await expect(host.save(review, 'markdown')).resolves.toBe(false);
+    await expect(host.save(review, 'markdown', 'Cancelled')).resolves.toBe(false);
     expect([...writes]).toEqual([]);
     expect(dialog).toMatchObject({
       shown: '保存综述',
@@ -247,13 +247,23 @@ describe('native review host', () => {
     });
 
     dialog.result = 2;
-    await expect(host.save(review, 'csv')).resolves.toBe(true);
+    const csv =
+      '\uFEFF分组,文献\r\nLater,Group paper\r\nLater,Personal paper\r\nLater,No item key\r\n';
+    await expect(host.save(review, 'csv', csv)).resolves.toBe(true);
     expect(dialog).toMatchObject({ name: 'Reading-综述.csv', extension: 'csv', filter: '*.csv' });
-    expect([...writes]).toEqual([
-      [
-        '/tmp/native-picked.csv',
-        '\uFEFF分组,文献\r\nLater,Group paper\r\nLater,Personal paper\r\nLater,No item key\r\n',
-      ],
-    ]);
+    expect([...writes]).toEqual([['/tmp/native-picked.csv', csv]]);
+    for (const [format, extension, content] of [
+      ['latex', 'tex', String.raw`\cite{a_b} & 50\% \\`],
+      ['typst', 'typ', '#table(columns: 1, [@a_b])\n'],
+      ['markdown', 'md', '| 文献 |\n| :--- |\n| [@a_b] |'],
+    ] as const) {
+      await expect(host.save(review, format, content)).resolves.toBe(true);
+      expect(dialog).toMatchObject({
+        name: `Reading-综述.${extension}`,
+        extension,
+        filter: `*.${extension}`,
+      });
+      expect(writes.get('/tmp/native-picked.csv')).toBe(content);
+    }
   });
 });

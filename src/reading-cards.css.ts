@@ -1,4 +1,39 @@
 export const readingCardsCSS = String.raw`
+.zb-workspace .zb-reading-progress {
+  --zb-progress-ink: color-mix(in srgb, var(--zb-accent) 44%, var(--zb-text));
+  position: absolute;
+  block-size: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--zb-progress-ink) 12%, transparent);
+}
+.zb-workspace .zb-reading-progress[data-started]::before {
+  content: '';
+  display: block;
+  inline-size: min(100%, max(2px, var(--zb-reading-percent)));
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--zb-progress-ink);
+}
+.zb-workspace td[data-column='title'] > .zb-reading-progress {
+  inset-block-end: 0;
+  inset-inline: 0.55rem;
+}
+.zb-reading .zb-reading-card > .zb-reading-progress {
+  inset-block-end: 0;
+  inset-inline: 0.75em;
+}
+.zb-workspace .zb-creator-byline {
+  display: flex;
+  min-inline-size: 0;
+  gap: 0.25em;
+  white-space: nowrap;
+}
+.zb-workspace .zb-creator-first {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zb-workspace .zb-creator-tail { flex: none; }
 .zb-workspace .zb-reading {
   flex: 1;
   min-block-size: 3rem;
@@ -26,7 +61,14 @@ export const readingCardsCSS = String.raw`
   visibility: hidden;
   pointer-events: none;
 }
-.zb-reading .zb-reading-message { margin: 1em; color: var(--zb-muted); }
+.zb-reading .zb-reading-message {
+  max-inline-size: 40ch;
+  margin: 2em auto;
+  padding: .85em;
+  text-align: center;
+  text-wrap: pretty;
+  color: var(--zb-muted);
+}
 .zb-reading .zb-reading-band {
   position: absolute;
   inset-inline: 0;
@@ -54,6 +96,7 @@ export const readingCardsCSS = String.raw`
   box-shadow: inset 2px 0 var(--zb-accent);
   border-color: color-mix(in srgb, var(--zb-border), var(--zb-accent) 55%);
 }
+.zb-reading .zb-reading-card:focus-visible { outline-offset: 0; }
 .zb-reading .zb-reading-card[data-dragging] { opacity: 0.7; }
 .zb-reading .zb-reading-select {
   position: absolute;
@@ -102,7 +145,12 @@ export const readingCardsCSS = String.raw`
   line-height: 1.38;
   font-size: 0.94em;
 }
-.zb-reading .zb-reading-abstract:not(.zb-reading-abstract-expanded) { max-block-size: 3lh; }
+.zb-reading .zb-reading-abstract:not(.zb-reading-abstract-expanded) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-block-size: 3lh;
+}
 .zb-reading .zb-reading-footer {
   display: flex;
   align-items: center;
@@ -121,8 +169,8 @@ export const readingCardsCSS = String.raw`
   font-size: 0.86em;
 }
 .zb-reading .zb-reading-tags, .zb-reading .zb-reading-field { max-inline-size: 100%; min-inline-size: 0; }
-.zb-reading .zb-reading-badges .zb-cell-pills { flex-wrap: wrap; }
-.zb-reading .zb-reading-badges .zb-cell-pill { flex: 0 1 auto; }
+.zb-reading .zb-reading-badges .zb-cell-pills { flex-wrap: nowrap; }
+.zb-reading .zb-reading-badges .zb-cell-pill:not(.zb-cell-pill-more) { flex: 0 1 auto; }
 .zb-reading .zb-reading-field {
   display: inline-flex;
   align-items: baseline;
@@ -132,7 +180,7 @@ export const readingCardsCSS = String.raw`
   padding-inline: 0.32em;
   background: color-mix(in srgb, var(--zb-bg), var(--zb-surface) 60%);
 }
-.zb-reading .zb-reading-field-name { color: var(--zb-muted); flex: none; max-inline-size: 12em; }
+.zb-reading .zb-reading-field-name { color: var(--zb-muted); flex: none; max-inline-size: min(12em, 44%); }
 .zb-reading .zb-reading-field-name, .zb-reading .zb-reading-field-value {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -168,14 +216,24 @@ export const readingCardsCSS = String.raw`
   color: var(--zb-link);
 }
 .zb-reading .zb-reading-rating .zb-reading-action {
-  inline-size: 1.08em;
+  flex: none;
+  inline-size: 1.3em;
   color: var(--zb-muted);
   background: transparent;
   border-color: transparent;
 }
+.zb-reading .zb-reading-star {
+  display: block;
+  inline-size: 0.94em;
+  block-size: 0.94em;
+}
+.zb-reading .zb-reading-action[data-filled] .zb-reading-star { fill: currentColor; }
 .zb-reading .zb-reading-rating .zb-reading-action[data-filled] {
   color: var(--zb-reading-star, light-dark(#876108, #f2cf6d));
   opacity: 1;
+}
+.zb-reading .zb-reading-rating .zb-reading-action:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--zb-selected);
 }
 @media (prefers-reduced-motion: no-preference) {
   .zb-reading .zb-reading-actions { transition: opacity 120ms ease-out; }
@@ -185,25 +243,32 @@ export const readingCardsCSS = String.raw`
     opacity: 0;
   }
 }
-.zb-reading[data-layout='gallery'] .zb-reading-body { padding: 0.4em 0.57em 0.38em; }
+.zb-reading[data-layout='gallery'] .zb-reading-body { padding: 0.38em 0.57em 0.32em; }
 .zb-reading[data-layout='gallery'] .zb-reading-header { padding-inline-end: 0; }
-.zb-reading[data-layout='gallery'] .zb-reading-title { font-size: 1em; }
+.zb-reading[data-layout='gallery'] .zb-reading-title {
+  min-block-size: 2lh;
+  font-size: 1em;
+  line-height: 1.22;
+}
 .zb-reading[data-layout='gallery'] .zb-reading-about {
-  min-block-size: 1.24em;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  min-block-size: 1lh;
+  gap: 0.24em;
+  line-height: 1.26;
   white-space: nowrap;
 }
-.zb-reading[data-layout='gallery'] .zb-reading-about:empty { display: block; }
+.zb-reading[data-layout='gallery'] .zb-reading-year { flex: none; }
+.zb-reading[data-layout='gallery'] .zb-reading-authors { min-inline-size: 0; }
 .zb-reading[data-layout='gallery'] .zb-reading-footer { margin-block-start: 0.14em; }
 .zb-reading[data-layout='gallery'] .zb-reading-actions {
   margin-inline-start: 0;
   color: var(--zb-muted);
   gap: 0.15em;
 }
+.zb-reading[data-layout='gallery'] .zb-reading-rating { gap: 0.06em; }
 .zb-reading .zb-reading-cover {
   --zb-cover-ink: var(--zb-choice-tone, var(--zb-accent));
-  --zb-cover-tint: color-mix(in srgb, var(--zb-cover-ink) 16%, var(--zb-surface));
+  --zb-cover-tint: color-mix(in srgb, var(--zb-cover-ink) 12%, var(--zb-surface));
   position: relative;
   block-size: var(--zb-reading-cover-height);
   overflow: hidden;
@@ -220,7 +285,7 @@ export const readingCardsCSS = String.raw`
   justify-content: center;
   gap: 0.32em;
   padding: 0.46em 1.7em 0.46em 0.8em;
-  border-inline-start: 0.32em double var(--zb-cover-ink);
+  border-inline-start: 2px solid color-mix(in srgb, var(--zb-cover-ink) 58%, var(--zb-surface));
   background: linear-gradient(124deg, var(--zb-surface), var(--zb-cover-tint));
 }
 .zb-reading .zb-reading-cover-kicker {
@@ -229,9 +294,9 @@ export const readingCardsCSS = String.raw`
   align-self: start;
   max-inline-size: 100%;
   padding: .18em .42em;
-  border-radius: .2em;
+  border-radius: 0.2em;
   background: var(--zb-cover-tint);
-  color: color-mix(in srgb, var(--zb-cover-ink) 65%, var(--zb-text));
+  color: color-mix(in srgb, var(--zb-text) 83%, var(--zb-cover-ink));
 }
 .zb-reading .zb-reading-cover-title {
   font-family: ui-serif, Georgia, serif;
@@ -244,7 +309,12 @@ export const readingCardsCSS = String.raw`
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.zb-reading .zb-reading-cover-venue { font-size: 0.74em; color: var(--zb-muted); }
+.zb-reading .zb-reading-cover-venue,
+.zb-reading .zb-reading-cover-status {
+  font-size: 0.78em;
+  color: color-mix(in srgb, var(--zb-text) 63%, var(--zb-muted));
+}
+.zb-reading .zb-reading-cover-status { align-self: end; white-space: nowrap; }
 .zb-reading .zb-reading-thumbnail {
   position: absolute;
   inset: 0;

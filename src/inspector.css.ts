@@ -10,7 +10,7 @@ export const inspectorCSS = String.raw`
   display: flex;
   align-items: flex-start;
   gap: 0.55em;
-  padding: 0.75em var(--zb-inspector-pad) 0.55em;
+  padding: 0.7em var(--zb-inspector-pad) 0.48em;
   flex: none;
 }
 .zb-inspector .zb-inspector-icon {
@@ -30,7 +30,12 @@ export const inspectorCSS = String.raw`
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
 }
-.zb-inspector .zb-inspector-subtitle { color: var(--zb-muted); font-size: 0.83em; overflow-wrap: anywhere; }
+.zb-inspector .zb-inspector-subtitle {
+  color: var(--zb-muted);
+  font-size: 0.85em;
+  margin-block-start: 0.14em;
+  overflow-wrap: anywhere;
+}
 .zb-inspector .zb-inspector-badge {
   font-size: 0.75em;
   white-space: nowrap;
@@ -38,7 +43,7 @@ export const inspectorCSS = String.raw`
   background: var(--zb-pill-bg);
   padding: 0.1em 0.45em;
   border: 1px solid var(--zb-inspector-line);
-  border-radius: 0.3em;
+  border-radius: var(--zb-badge-radius);
 }
 .zb-inspector .zb-inspector-tabs {
   display: flex;
@@ -52,7 +57,7 @@ export const inspectorCSS = String.raw`
   font-size: 0.88em;
   min-height: 2.15em;
   padding: 0.2em 0.5em;
-  border-radius: 0.3em 0.3em 0 0;
+  border-radius: var(--zb-badge-radius) var(--zb-badge-radius) 0 0;
   border: 0;
   border-block-end: 2px solid transparent;
   white-space: nowrap;
@@ -64,19 +69,21 @@ export const inspectorCSS = String.raw`
   border-block-end-color: var(--zb-accent);
   font-weight: 650;
 }
+.zb-inspector .zb-inspector-tabs .zb-inspector-button:hover:not(:disabled) { background: var(--zb-row-hover); }
 .zb-inspector .zb-inspector-tabs .zb-inspector-button:focus-visible { outline-offset: -2px; }
 .zb-inspector .zb-inspector-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 var(--zb-inspector-pad) 0.8em;
+  padding: 0.12em var(--zb-inspector-pad) 0.8em;
 }
 .zb-inspector .zb-inspector-empty {
   color: var(--zb-muted);
   font-size: 0.9em;
-  padding: 1.35em 0.55em;
-  margin: 0;
+  margin: 0.6em auto;
+  max-inline-size: 32ch;
+  padding: 1.15em 0.75em;
   text-align: center;
 }
 .zb-inspector .zb-inspector-group {
@@ -92,14 +99,13 @@ export const inspectorCSS = String.raw`
   flex-wrap: wrap;
   gap: 0.1em 0.35em;
   border-block-end: 1px solid var(--zb-inspector-line);
-  padding-block-end: 0.2em;
+  padding-block-end: 0.28em;
 }
 .zb-inspector .zb-inspector-group-title {
   margin: 0;
   font-size: 0.85em;
-  letter-spacing: 0.015em;
-  color: var(--zb-muted);
-  font-weight: 700;
+  color: var(--zb-text);
+  font-weight: 650;
 }
 .zb-inspector .zb-inspector-muted {
   margin: 0.25em 0;
@@ -128,9 +134,9 @@ export const inspectorCSS = String.raw`
   min-height: 1.9em;
   min-width: 0;
   border: 1px solid var(--zb-inspector-line);
-  border-radius: 0.28em;
+  border-radius: var(--zb-badge-radius);
   padding: 0.18em 0.35em;
-  background: color-mix(in srgb, var(--zb-bg) 45%, var(--zb-surface));
+  background: var(--zb-table-bg);
   font-size: 0.91em;
 }
 .zb-inspector .zb-inspector-input[data-field='title'] { font-weight: 600; }
@@ -148,7 +154,7 @@ export const inspectorCSS = String.raw`
   min-width: 0;
   padding: 0.12em 0.4em;
   border: 1px solid var(--zb-inspector-line);
-  border-radius: 0.28em;
+  border-radius: var(--zb-badge-radius);
   background: transparent;
   color: var(--zb-text);
   font-size: 0.82em;
@@ -198,7 +204,7 @@ export const inspectorCSS = String.raw`
   max-width: 100%;
   gap: 0.23em;
   border: 1px solid var(--zb-pill-border);
-  border-radius: 0.32em;
+  border-radius: var(--zb-badge-radius);
   padding: 0.05em 0.36em;
   font-size: 0.88em;
   line-height: 1.5;
@@ -223,7 +229,7 @@ export const inspectorCSS = String.raw`
   margin-block: 0.45em;
   background: color-mix(in srgb, var(--zb-bg) 48%, var(--zb-surface));
   border: 1px solid var(--zb-inspector-line);
-  border-radius: 0.4em;
+  border-radius: var(--zb-badge-radius);
 }
 .zb-inspector .zb-inspector-child-title {
   display: flex;
