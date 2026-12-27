@@ -3,9 +3,9 @@
     "zotero-bases@zhongyangchuwu.github.io": {
       "updates": [
         {
-          "version": "0.7.0-beta",
-          "update_link": "https://github.com/zhongyangchuwu/Zotero-Bases/releases/download/v0.7.0-beta/zotero-bases-0.7.0-beta.xpi",
-          "update_hash": "sha256:0fc2caa133fa784e0aa01ea861cba2df31d6f9956908de5ac1a79587eb0295ca",
+          "version": "0.7.0-beta.1",
+          "update_link": "https://github.com/zhongyangchuwu/Zotero-Bases/releases/download/v0.7.0-beta.1/zotero-bases-0.7.0-beta.1.xpi",
+          "update_hash": "sha256:17372ae086977c49b2d9ebbee30974124dd0dbcafd50ab55c9dc3028e7862f41",
           "applications": {
             "zotero": {
               "strict_min_version": "11.0",
