@@ -112,6 +112,7 @@ declare const Zotero: ZoteroData &
     };
     readonly locale: string;
     getMainWindow(): Window | null;
+    getMainWindows(): Window[];
     readonly UIProperties: { registerRoot(root: Element): void };
     launchURL(url: string): void;
     readonly PreferencePanes: {
@@ -685,7 +686,17 @@ export function shutdown(): void {
   globalStore = undefined;
   const previous = menu;
   menu = undefined;
-  if (previous) guarded(() => void Zotero.MenuManager.unregisterMenu(previous));
+  if (previous) {
+    guarded(() => void Zotero.MenuManager.unregisterMenu(previous));
+    // Explicit unregister leaves previously shown Tools menu nodes cached in Zotero 11.
+    guarded(() => {
+      for (const owner of Zotero.getMainWindows()) {
+        for (const item of owner.document.querySelectorAll('.zotero-custom-menu-item')) {
+          if (item.classList.contains(previous)) item.remove();
+        }
+      }
+    });
+  }
   for (const owner of sessions.keys()) closeSession(owner, true);
   const sync = librarySync;
   librarySync = undefined;

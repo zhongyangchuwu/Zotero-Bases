@@ -51,6 +51,19 @@ export interface NeoHostHeader {
   readonly version: 1;
 }
 
+interface JumpHost extends NeoHostHeader {
+  jump: {
+    navigate(request: {
+      sourceWindow: Window;
+      source: string;
+      target: { libraryID: number; itemID: number; attachmentKey?: string };
+    }): Promise<{
+      kind: 'completed' | 'unchanged' | 'cancelled' | 'stale' | 'unavailable' | 'failed';
+      error?: unknown;
+    }>;
+  };
+}
+
 interface FiguresHost extends NeoHostHeader {
   getCapability(id: string, version: number): NeoCapability<FiguresApi> | undefined;
   onCapabilityChange(
@@ -68,6 +81,33 @@ export function hostV1(host: unknown): NeoHostHeader | undefined {
   return (host as Partial<NeoHostHeader> | null)?.version === 1
     ? (host as NeoHostHeader)
     : undefined;
+}
+
+/** Only an active workspace tab can be restored as a global history location. */
+export async function openWorkspacePDF(
+  zotero: ZoteroData & NeoSource,
+  owner: Window & { Zotero_Tabs?: { selectedType: string } },
+  attachment: NativeItem,
+): Promise<boolean> {
+  const host = hostV1(zotero.ZoteroNeo?.host) as Partial<JumpHost> | undefined;
+  if (!host?.jump || owner.Zotero_Tabs?.selectedType !== 'zoterobases') return false;
+  const result = await host.jump.navigate({
+    sourceWindow: owner,
+    source: 'bases.open-pdf',
+    target: {
+      libraryID: attachment.libraryID,
+      itemID: attachment.id,
+      attachmentKey: attachment.key,
+    },
+  });
+  if (result.kind === 'failed') throw result.error;
+  // A missing local file still needs Zotero's native download prompt. Do
+  // not replay an action after a newer tab selection or host retirement.
+  return (
+    result.kind !== 'unavailable' ||
+    owner.closed ||
+    owner.Zotero_Tabs.selectedType !== 'zoterobases'
+  );
 }
 
 function figuresHost(header: unknown): FiguresHost | undefined {
