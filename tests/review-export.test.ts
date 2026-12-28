@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import type { Row } from '../src/contracts';
-import type { CiteKeys } from '../src/review-citekeys';
+import { resolveCiteKeys, type CiteKeys } from '../src/review-citekeys';
 import { reviewNote, reviewText, type ReviewData, type ReviewOptions } from '../src/review-export';
 
 function article(title: string, fields: Partial<Row> = {}): Row {
@@ -327,6 +327,18 @@ describe('review text', () => {
     expect(reviewText(keyOnly, 'typst', settings, keys)).toContain(
       '[#cite(label("foo/bar+2024"))],',
     );
+  });
+
+  it('renders the same native fallback in each citation syntax and placement', () => {
+    const sections = [{ rows: [article('Example', { itemKey: 'FSHVY3H8' })] }];
+    const data = view({ columns: ['title', 'citationKey'], sections });
+    const keys = resolveCiteKeys(sections);
+    for (const citation of ['column', 'inline'] as const) {
+      const settings = { ...options, citation, pandoc: true };
+      expect(reviewText(data, 'markdown', settings, keys)).toContain('[@FSHVY3H8]');
+      expect(reviewText(data, 'latex', settings, keys)).toContain('\\cite{FSHVY3H8}');
+      expect(reviewText(data, 'typst', settings, keys)).toContain('@FSHVY3H8');
+    }
   });
 
   it('allows only known LaTeX citation commands and rejects keys that could change syntax', () => {

@@ -8,6 +8,7 @@ Zotero Bases 是独立的 Zotero 11 插件。通过 **工具 → Zotero Bases** 
 - 在当前结果中开始分诊，逐篇保留、跳过、移入分类或打标签。关页、重启后可从上次停下的文献继续，队列只存在本机。
 - 按 Zotero 原生 PDF 阅读进度和批注数筛选、排序或统计；表格与摘要流可显示阅读进度微条。
 - 用快捷胶囊临时缩小结果，或按 `Ctrl+K` / `Cmd+K` 用拼音、英文查找集合和操作。将勾选项或筛选结果按列预设导出为 Markdown、LaTeX、Typst、CSV，或生成带原文献链接的 Zotero 综述笔记。
+- 综述导出的引文键依次取自 Better BibTeX、`Extra` 的 `Citation Key:` 或 Zotero 原生条目键。无显式键也可交给 Zotero-LSP 解析，导出不会写入 `Extra`。
 - 自定义属性值以可读文本写入 Zotero `Extra`。可选的文库同步通过 Zotero 的存储附件在设备间传递属性定义和视图，无需额外密钥。
 
 [使用指南](docs/GUIDE.md)

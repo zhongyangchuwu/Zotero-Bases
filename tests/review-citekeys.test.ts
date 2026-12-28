@@ -98,11 +98,15 @@ describe('Better BibTeX citation lookup', () => {
 });
 
 describe('review citation resolution', () => {
-  it('prefers BBT, then Extra, and never silently reads the native row column', () => {
+  it('prefers BBT, then Extra, then the Zotero item key instead of the native citation column', () => {
     const rows = [
-      fromExtra(1, 'extra_ignored'),
-      paper(2, { citationKey: 'native_ignored', extra: 'Citation Key: extra_key' }),
-      paper(3, { citationKey: 'native_also_ignored' }),
+      paper(1, { itemKey: 'ABCDEF23', extra: 'Citation Key: extra_ignored' }),
+      paper(2, {
+        itemKey: 'ABCDEF24',
+        citationKey: 'native_ignored',
+        extra: 'Citation Key: extra_key',
+      }),
+      paper(3, { itemKey: 'FSHVY3H8', citationKey: 'native_also_ignored' }),
     ];
     const lookup = betterBibTeXLookup({
       starting: false,
@@ -112,7 +116,7 @@ describe('review citation resolution', () => {
 
     expect(result.keys.get(1)).toBe('foo_bar');
     expect(result.keys.get(2)).toBe('extra_key');
-    expect(result.keys.get(3)).toMatch(/garcia.*2024.*review/u);
+    expect(result.keys.get(3)).toBe('FSHVY3H8');
     expect(result).toMatchObject({ fallback: 1, invalid: 0 });
   });
 
@@ -195,6 +199,21 @@ describe('review citation resolution', () => {
     expect(new Set(result.keys.values()).size).toBe(5);
     expect(result).toMatchObject({ fallback: 2, invalid: 3 });
     expect(resolveCiteKeys([{ rows: [...rows].reverse() }], lookup)).toEqual(result);
+  });
+
+  it('preserves an exact native fallback through invalid Extra, grouping and collisions', () => {
+    const fallback = paper(3, { itemKey: 'FSHVY3H8', extra: 'Citation Key: bad,key' });
+    const explicit = fromExtra(1, 'FSHVY3H8');
+    const alone = resolveCiteKeys([{ rows: [fallback] }]);
+    expect(alone.keys.get(3)).toBe('FSHVY3H8');
+    expect(alone).toMatchObject({ fallback: 1, invalid: 1 });
+
+    const grouped = resolveCiteKeys([{ rows: [fallback, explicit] }, { rows: [fallback] }]);
+    expect([...grouped.keys]).toEqual([
+      [1, 'FSHVY3H8'],
+      [3, 'FSHVY3H8'],
+    ]);
+    expect(resolveCiteKeys([{ rows: [explicit, fallback] }])).toEqual(grouped);
   });
 
   it('resolves repeated grouped rows once without modifying rows, groups or Extra', () => {

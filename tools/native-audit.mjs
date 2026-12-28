@@ -501,7 +501,7 @@ if ((triage || exporting) && !(reports[1].processStartedAt > reports[0].processS
 const [main] = reports;
 if (picker) {
   await mkdir(output, { recursive: true });
-  main.files = await picker.checkExports(`${run}/audit`, output);
+  main.files = await picker.checkExports(`${run}/audit`, output, main.fallbackKey);
   await copyFile(`${run}/tab/picker.log`, `${output}/picker.log`);
 }
 const checks = reports.flatMap((report) => report.checks);

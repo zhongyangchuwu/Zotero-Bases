@@ -58,22 +58,6 @@ export function isPortableCiteKey(key: unknown): key is string {
 const EXTRA_KEY = /^\s*Citation\s+Key\s*[:：](.*)$/iu;
 const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/u;
 
-function asciiWord(value: string): string | undefined {
-  const word = value
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .match(/[A-Za-z0-9]+/u)?.[0];
-  return word?.slice(0, 24).toLowerCase();
-}
-
-function fallbackBase(row: Row): string {
-  const firstCreator = row.creators.split(';', 1)[0]!.trim();
-  const comma = firstCreator.indexOf(',');
-  const surname = comma < 0 ? firstCreator.match(/\S+$/u)?.[0] : firstCreator.slice(0, comma);
-  const year = /^(?!0000)\d{4}$/u.test(row.year) ? row.year : 'nd';
-  return `${asciiWord(surname ?? '') ?? 'anon'}${year}${asciiWord(row.title) ?? 'untitled'}`;
-}
-
 export function resolveCiteKeys(sections: ReviewData['sections'], lookup?: Lookup): CiteKeys {
   const distinct = new Map<number, Row>();
   for (const { rows } of sections) {
@@ -119,16 +103,20 @@ export function resolveCiteKeys(sections: ReviewData['sections'], lookup?: Looku
   }
 
   const fallback = rows.length - keys.size;
-  for (const row of rows) {
-    if (keys.has(row.id)) continue;
-    const base = fallbackBase(row);
+  for (const { id, itemKey } of rows) {
+    if (keys.has(id) || !itemKey) continue;
+    // A known item key must match Zotero's index, even if an explicit key
+    // in this view collides with it. Report the ambiguity without renaming it.
+    if (used.has(itemKey)) invalid.add(id);
+    reserve(id, itemKey);
+  }
+  // Only a row without Zotero identity needs a generated placeholder.
+  for (const { id } of rows) {
+    if (keys.has(id)) continue;
+    const base = `item-${id}`;
     let key = base;
-    if (used.has(key)) {
-      const stem = `${base}-${row.id}`;
-      key = stem;
-      for (let suffix = 2; used.has(key); suffix++) key = `${stem}-${suffix}`;
-    }
-    reserve(row.id, key);
+    for (let suffix = 2; used.has(key); suffix++) key = `${base}-${suffix}`;
+    reserve(id, key);
   }
   return { keys, fallback, invalid: invalid.size };
 }

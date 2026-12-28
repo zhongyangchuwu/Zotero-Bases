@@ -80,7 +80,7 @@
 
 - 勾选列，用上下箭头调整顺序。输入名称保存列预设；同名保存会更新。**恢复当前视图列** 可撤销这次选列。导出选项和列预设只记在本机，不会改变工作区视图。已删除、改名或不在当前视图的自定义列会跳过并提示。
 - 选 Markdown、LaTeX `booktabs`、Typst 或 CSV（带 UTF-8 BOM），检查预览后直接复制或保存。Markdown 关闭表头时保留空表头行以兼容 GFM。LaTeX 可附带表格环境；使用 `\citep`、`\citet` 或 `\parencite` 时请加载相应引用包。
-- 勾选 **Citation Key** 可单列引用或并入首列。依次只读查询已就绪的 Better BibTeX、`Extra` 中的 `Citation Key: Rivera_2025`，再为缺失、冲突或不可用的键生成临时键。预览会提示数量；请核对文献库中的键。导出不会写入 `Extra`。
+- 勾选 **Citation Key** 可单列引用或并入首列。依次使用已就绪的 Better BibTeX 键、`Extra` 中合法的 `Citation Key: Rivera_2025`，再回退到 Zotero 原生条目键（例如 `FSHVY3H8`），与 Zotero-LSP 一致。预览会提示回退与冲突；不会重命名原生条目键，也不会写入 `Extra`。
 - **生成 Zotero 综述笔记** 会在当前可写文库或分类创建独立笔记。点标题链接可跳回原条目。跨库视图的笔记保存在个人文库。
 - 启用支持图表索引的 Zotero Neo 后，右键菜单与多选条会出现图表索引、跨论文对比。执行时把所选 PDF 附件的文库 ID 和 key 一起交给 Neo Host v1，无须先切换主窗口的文库。可在窗口底部查看索引进度。停用 Neo 后，两处入口自动隐藏，工作区恢复自己的 `Ctrl+K` / `Cmd+K` 快捷键。
 - 启用 Neo 后，从 Bases 标签页打开内置阅读器中的 PDF，按 `Ctrl+O` 可退回原表格。在表格中按 `Ctrl+I` 可前进到原文。外部阅读器和新窗口仍按 Zotero 的设置打开。

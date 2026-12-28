@@ -48,7 +48,7 @@ if [[ ! -e /audit/matrix.tex ]]; then
 fi
 `;
 
-function checkGFM(text) {
+function checkGFM(text, fallbackKey) {
   const rows = text
     .trim()
     .split('\n')
@@ -73,11 +73,12 @@ function checkGFM(text) {
     rows[2][0].includes('\\|') && rows[2][0].includes('&lt;') && rows[2][0].includes('&gt;'),
   );
   assert.equal(rows[2][4], '[@foo_bar]');
-  assert.equal(rows[3][4], '[@chen2024b]');
+  assert.equal(rows[3][4], `[@${fallbackKey}]`);
   return 'GFM · 表头、对齐、2 条数据均为 5 列';
 }
 
-export async function checkExports(cwd, output) {
+export async function checkExports(cwd, output, fallbackKey) {
+  assert.match(fallbackKey, /^[A-Z0-9]{8}$/u, 'Expected the native fixture item key');
   const files = [];
   for (const ext of ['tex', 'typ', 'md']) {
     const file = `matrix.${ext}`;
@@ -86,9 +87,9 @@ export async function checkExports(cwd, output) {
     assert.ok(saved.length && saved.equals(clipboard), `Clipboard mismatch: ${file}`);
     const text = saved.toString();
     let proof;
-    if (ext === 'md') proof = checkGFM(text);
+    if (ext === 'md') proof = checkGFM(text, fallbackKey);
     if (ext === 'tex') {
-      assert.ok(text.includes('\\cite{foo_bar}') && text.includes('\\cite{chen2024b}'));
+      assert.ok(text.includes('\\cite{foo_bar}') && text.includes(`\\cite{${fallbackKey}}`));
       assert.doesNotMatch(text, /\||\\hline/u);
       await writeFile(
         `${cwd}/review.tex`,
@@ -99,7 +100,7 @@ export async function checkExports(cwd, output) {
 \input{matrix.tex}
 \begin{thebibliography}{9}
 \bibitem{foo_bar} Rivera, 2025. Field observations.
-\bibitem{chen2024b} Chen, 2024. Sampling methods.
+\bibitem{${fallbackKey}} Chen, 2024. Sampling methods.
 \end{thebibliography}
 \end{document}`,
       );
@@ -119,11 +120,11 @@ export async function checkExports(cwd, output) {
       await copyFile(`${cwd}/review.pdf`, `${output}/latex.pdf`);
     }
     if (ext === 'typ') {
-      assert.ok(text.includes('@foo_bar') && text.includes('@chen2024b'));
+      assert.ok(text.includes('@foo_bar') && text.includes(`@${fallbackKey}`));
       await writeFile(
         `${cwd}/matrix.bib`,
         `@article{foo_bar, author={Rivera, Clara}, title={Field observations}, year={2025}, journal={Ecology Letters}}
-@article{chen2024b, author={Chen, Jo}, title={Sampling methods}, year={2024}, journal={Urban Ecology}}
+@article{${fallbackKey}, author={Chen, Jo}, title={Sampling methods}, year={2024}, journal={Urban Ecology}}
 `,
       );
       await writeFile(

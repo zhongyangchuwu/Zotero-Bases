@@ -44,7 +44,7 @@ async function seedExport() {
     '原生库 · 508 字符标题、28 位作者和带键条目',
     { ids, stored, title: await dbValue(first.id, 'title') },
   );
-  return { ids, stored };
+  return { ids, stored, fallbackKey: second.key };
 }
 
 async function exportFiles(ids) {
@@ -341,6 +341,7 @@ globalThis.exportAudit = async function () {
     ? await IOUtils.readJSON('/run/export-state.json')
     : await seedExport();
   const weak = plan.restart ? await restartExport(saved) : undefined;
+  result.fallbackKey = saved.fallbackKey;
   if (!plan.restart) {
     saved.state = await exportFiles(saved.ids);
     await IOUtils.writeUTF8('/run/export-state.json', JSON.stringify(saved));

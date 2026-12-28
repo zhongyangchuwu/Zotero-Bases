@@ -596,9 +596,9 @@ globalThis.phase2 = async function () {
       latex.includes('\\toprule') &&
       latex.includes('\\bottomrule') &&
       latex.includes('\\cite{rivera2025}') &&
-      /\\cite\{chen[^}]*2024[^}]*\}/i.test(latex) &&
+      latex.includes(`\\cite{${second.key}}`) &&
       latex.includes('\\&'),
-    'LaTeX：booktabs、真实引用键、无键回退作者年份键',
+    'LaTeX：booktabs、真实引用键、无键回退 Zotero 原生条目键',
     latex,
   );
   check(
