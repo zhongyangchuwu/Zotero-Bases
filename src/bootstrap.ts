@@ -32,6 +32,7 @@ import {
   type NativeSyncZotero,
 } from './sync-native';
 import { mountWorkspace } from './workspace';
+import { trackWorkspaceFocus } from './workspace-focus';
 
 const NAME = 'Zotero Bases';
 const TAB_TYPE = 'zoterobases';
@@ -288,6 +289,9 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
   const { owner } = session;
   const pages = createPageCache(Zotero, root.ownerDocument);
   const media = owner.matchMedia('(prefers-color-scheme: dark)');
+  const releaseFocus = trackWorkspaceFocus(root, () =>
+    owner.closed ? undefined : owner.ZoteroPane,
+  );
   // Zotero 11's window-capture handler selects Library before a PDF dragover
   // reaches its original target. Keep the receiving tab under the pointer.
   const keepDropTarget = (event: DragEvent) => {
@@ -392,21 +396,19 @@ function mountSurface(session: Session, parent: Element, popOut?: () => void) {
           parent.removeEventListener('tab-selection-change', tabSelectionChanged);
         }
         root.removeEventListener('UIPropertiesChanged', updateTypography);
-        // Zotero restores popup focus from this slot, even after a tab closes.
-        // Release only our control, before unmount detaches it from the root.
-        if (!owner.closed) {
-          const node = owner.ZoteroPane.lastFocusedElement;
-          if (node && !Components.utils.isDeadWrapper(node) && root.contains(node))
-            owner.ZoteroPane.lastFocusedElement = null;
+        try {
+          unmount();
+          pages.dispose();
+          root.remove();
+        } finally {
+          releaseFocus();
         }
-        unmount();
-        pages.dispose();
-        root.remove();
       },
     };
   } catch (error) {
     pages.dispose();
     root.remove();
+    releaseFocus();
     throw error;
   }
 }
